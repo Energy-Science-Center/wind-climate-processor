@@ -1,2 +1,4 @@
 data/1_inputs/wind_power_rcp26.zarr/
 .venv/
+*.out
+data/1_inputs/swissBOUNDARIES3D_1_3_TLM_LANDESGEBIET/
