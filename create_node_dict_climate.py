@@ -600,82 +600,82 @@ def main():
     for bio_scenario in bio_scenarios:
         TURBINE_DICT_PATH = f"{TURBINE_DICT_DIR}/turbine_dict_climate_{bio_scenario}.pkl"
         print(TURBINE_DICT_PATH)
-        ####### CREATE TURBINE DICT WITH CLIMATE DATA #######
-        gdf = load_wind_trubine_placement(bio_scenario)
-        ds, years = load_time_series_zarr()
-
-        # # OPTIONAL: if you really want an on-disk copy, use NetCDF instead:
-        # out_path_ds = (
-        #     "data\\2_intermediate_files\\wind\\turbine_dict_climate"
-        #     f"\\zarr_dataset_{bio_scenario}.nc"
-        # )
-        # os.makedirs(os.path.dirname(out_path_ds), exist_ok=True)
-        # ds.to_netcdf(out_path_ds)
-
-        logging.info(f"loaded zarr dataset for years: {years}")
-        turbine_dict = build_turbine_dict_light(
-            gdf=gdf,
-            ds=ds,
-            var_name="E-92_2350",
-            year=2039,  # small test
-        )
-
-
-        print(turbine_dict[list(turbine_dict.keys())[0]])
-
-        os.makedirs(os.path.dirname(TURBINE_DICT_PATH), exist_ok=True)
-        with open(TURBINE_DICT_PATH, "wb") as f:
-            pickle.dump(turbine_dict, f)
-
-        # ####### CREATE NODE DICT WITH AGGREGATED DATA #######
-        # # chheck turbine_dict exists
-        # if os.path.exists(TURBINE_DICT_PATH):
-        #     with open(TURBINE_DICT_PATH, "rb") as f:
-        #         turbine_dict = pickle.load(f)
-        # else:
-        #     logging.error(f"Turbine dict not found at {TURBINE_DICT_PATH}")
-        #     continue
-        # logging.info("Loaded turbine_dict from disk")
-
-        # # 1) build df, cells
-        # df, cells = tubine_dict_to_dataframe(turbine_dict)
-
-        # # 2) shrink for test mode
-        # if TEST_MODE:
-        #     cells = cells.head(N_CELLS_TEST)
-        #     logging.info(f"TEST_MODE: using only {len(cells)} grid cells")
-
-        #     df = df[df["cell_id"].isin(cells.index)]
-        #     logging.info(f"TEST_MODE: df reduced to {len(df)} rows for selected cells")
-
-        # # 3) load ds + create da_cells only for selected cells
+        # ####### CREATE TURBINE DICT WITH CLIMATE DATA #######
+        # gdf = load_wind_trubine_placement(bio_scenario)
         # ds, years = load_time_series_zarr()
-        # YEAR = 2050
-        # da_cells = create_cf_profiles_for_cells(
-        #     ds,
-        #     cells,
+
+        # # # OPTIONAL: if you really want an on-disk copy, use NetCDF instead:
+        # # out_path_ds = (
+        # #     "data\\2_intermediate_files\\wind\\turbine_dict_climate"
+        # #     f"\\zarr_dataset_{bio_scenario}.nc"
+        # # )
+        # # os.makedirs(os.path.dirname(out_path_ds), exist_ok=True)
+        # # ds.to_netcdf(out_path_ds)
+
+        # logging.info(f"loaded zarr dataset for years: {years}")
+        # turbine_dict = build_turbine_dict_light(
+        #     gdf=gdf,
+        #     ds=ds,
         #     var_name="E-92_2350",
-        #     years=[YEAR],
+        #     year=2039,  # small test
         # )
-        # logging.info("Created capacity factor profiles for cells")
 
-        # group_cell, group_nb = aggregate_cf_bins(df)
-        # logging.info("Grouped data to node and CF bin level")
 
-        # node_dict = create_node_dict_from_turbine(
-        #     group_cell,
-        #     group_nb,
-        #     da_cells,
-        # )
-        # logging.info("Created node_dict with aggregated data")
+        # print(turbine_dict[list(turbine_dict.keys())[0]])
 
-        # NODE_DICT_PATH = os.path.join(
-        #     NODE_DICT_DIR, f"node_dict_climate_{bio_scenario}_{YEAR}.pkl"
-        # )
-        # os.makedirs(os.path.dirname(NODE_DICT_PATH), exist_ok=True)
-        # with open(NODE_DICT_PATH, "wb") as f:
-        #     pickle.dump(node_dict, f)
-        # logging.info(f"Saved node_dict to {NODE_DICT_PATH}")
+        # os.makedirs(os.path.dirname(TURBINE_DICT_PATH), exist_ok=True)
+        # with open(TURBINE_DICT_PATH, "wb") as f:
+        #     pickle.dump(turbine_dict, f)
+
+        ####### CREATE NODE DICT WITH AGGREGATED DATA #######
+        # chheck turbine_dict exists
+        if os.path.exists(TURBINE_DICT_PATH):
+            with open(TURBINE_DICT_PATH, "rb") as f:
+                turbine_dict = pickle.load(f)
+        else:
+            logging.error(f"Turbine dict not found at {TURBINE_DICT_PATH}")
+            continue
+        logging.info("Loaded turbine_dict from disk")
+
+        # 1) build df, cells
+        df, cells = tubine_dict_to_dataframe(turbine_dict)
+
+        # 2) shrink for test mode
+        if TEST_MODE:
+            cells = cells.head(N_CELLS_TEST)
+            logging.info(f"TEST_MODE: using only {len(cells)} grid cells")
+
+            df = df[df["cell_id"].isin(cells.index)]
+            logging.info(f"TEST_MODE: df reduced to {len(df)} rows for selected cells")
+
+        # 3) load ds + create da_cells only for selected cells
+        ds, years = load_time_series_zarr()
+        YEAR = 2050
+        da_cells = create_cf_profiles_for_cells(
+            ds,
+            cells,
+            var_name="E-92_2350",
+            years=[YEAR],
+        )
+        logging.info("Created capacity factor profiles for cells")
+
+        group_cell, group_nb = aggregate_cf_bins(df)
+        logging.info("Grouped data to node and CF bin level")
+
+        node_dict = create_node_dict_from_turbine(
+            group_cell,
+            group_nb,
+            da_cells,
+        )
+        logging.info("Created node_dict with aggregated data")
+
+        NODE_DICT_PATH = os.path.join(
+            NODE_DICT_DIR, f"node_dict_climate_{bio_scenario}_{YEAR}.pkl"
+        )
+        os.makedirs(os.path.dirname(NODE_DICT_PATH), exist_ok=True)
+        with open(NODE_DICT_PATH, "wb") as f:
+            pickle.dump(node_dict, f)
+        logging.info(f"Saved node_dict to {NODE_DICT_PATH}")
 
 if __name__ == "__main__":
     main()
