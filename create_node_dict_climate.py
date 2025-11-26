@@ -29,13 +29,14 @@ import xarray as xr
 import rioxarray as rxr
 import os
 import numpy as np
-from config import MUN_TO_NODE_UPDATED_FILE, WIND_MASK_PATH
+
 
 # start logging
 logging.basicConfig(level=logging.INFO)
 
 TURBINE_PLACEMENT_FOLDER = "data\\inputs\\turbine_placement"
-
+WIND_MASK_PATH = "data\\1_inputs\\wind-topo_turbine_mask\\wind-topo_turbine_mask.tif"
+MUN_TO_NODE_UPDATED_FILE = "data\\1_inputs\\nexuse\\munis_nodes_names.pickle"
 TARGET_CRS = "EPSG:4326"  # WGS84 lat/lon
 CLIMATE_WIND_DIR = "data\\1_input\\wind\\climate-impacte-cf\\wind_power_rcp26.zarr"  # adjust to your folder
 BIN_EDGES = [0, 0.15, 0.2, 0.25, 0.3, 1]
