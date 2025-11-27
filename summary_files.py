@@ -96,6 +96,9 @@ def group_and_summarize(df, group_keys, cf_col="cf_mean", label=None):
 
     return pd.concat([all_data, total], ignore_index=True).assign(data_structure=label)
 
+
+def comparison_to_2016
+
 def main(thresholds=[0, 0.3, 0.6]):
     #datasets = ["current", "target"]
     years = ["2039","2050","2016"]
@@ -119,7 +122,7 @@ def main(thresholds=[0, 0.3, 0.6]):
     .groupby(["dataset","year","node","cf_bin"], as_index=False)
     .agg({
         "N": "sum",
-        "P": "mean",
+        "P": "sum",
         "E_ann": "sum",
         "E_win": "sum",
         "cf_mean": "mean"
@@ -127,7 +130,7 @@ def main(thresholds=[0, 0.3, 0.6]):
 )
     
 
-    df_nodes_without_season.to_excel(os.path.join(SUMMARY_DIR, "node_dict_summary3.xlsx"), index=False)
+    df_nodes_without_season.to_excel(os.path.join(SUMMARY_DIR, "node_dict_summary.xlsx"), index=False)
     #logging.info(f"Node summary saved to {os.path.join(SUMMARY_DIR, "node_dict_summary.xlsx")}")
 
 
