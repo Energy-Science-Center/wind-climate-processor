@@ -1,4 +1,10 @@
 """
+Script: create_node_dict_climate.py
+Author: Jara Spaete
+Created: 20.11.25
+Last updated: 27.11.25
+
+
 Inputs:
 - wind_turbine_placement
     - coordinates
@@ -43,7 +49,7 @@ TURBINE_PLACEMENT_FOLDER = "data/1_inputs/turbine_placement"
 WIND_MASK_PATH = "data/1_inputs/wind-topo_turbine_mask/wind-topo_turbine_mask.tif"
 MUN_TO_NODE_UPDATED_FILE = "data/1_inputs/nexuse/munis_nodes_names.pickle"
 TARGET_CRS = "EPSG:4326"  # WGS84 lat/lon
-CLIMATE_WIND_DIR = "data/1_inputs/wind_power_rcp85.zarr"  # adjust to your folder
+CLIMATE_WIND_DIR = "data/1_inputs/climate_wind"  # adjust to your folder
 # available years for rcp85: 2030, 2042, 2048
 BIN_EDGES = [0, 0.15, 0.2, 0.25, 0.3, 1]
 BIN_LABELS = ["cf_bin5", "cf_bin4", "cf_bin3", "cf_bin2", "cf_bin1"]
@@ -51,7 +57,7 @@ TURBINE_DICT_DIR = "data/2_intermediate_files/turbine_dict_climate"
 NODE_DICT_DIR = "data/3_final_files/wind/wind_node_dict_incr_climate"
 
 # --- add at the top ---
-TEST_MODE = False
+
 N_TURBINES_TEST = 1000   # how many turbines to keep
 N_CELLS_TEST    = 100   # how many grid cells to keep
 YEARS_TEST      = [2030]
@@ -72,7 +78,7 @@ def assign_municipality_to_node(gdf):
 
 
 
-def load_wind_trubine_placement(bio_scenario):
+def load_wind_trubine_placement(bio_scenario, test_mode):
     """
     cols: ['municipality', 'P', 'public_acceptance', 'geometry']
     """
@@ -94,59 +100,21 @@ def load_wind_trubine_placement(bio_scenario):
     gdf_updated = gdf_updated.to_crs(TARGET_CRS)
     gdf_updated["P"] = 2.35  # MW per turbine
 
-    if TEST_MODE:
+    if test_mode:
         # e.g. only first N turbines (or filter by one municipality)
         gdf_updated = gdf_updated.head(N_TURBINES_TEST)
         logging.info(f"TEST_MODE: using only {len(gdf_updated)} turbines")
 
     return gdf_updated
 
-def load_wind_mask_to_grid(ds):
-    """Load wind mask GeoTIFF and resample to the lat/lon grid of ds."""
-    mask = rxr.open_rasterio(WIND_MASK_PATH).squeeze(drop=True)  # dims: y, x
-
-    # ensure CRS and reproject if needed
-    if mask.rio.crs is None:
-        mask = mask.rio.write_crs(TARGET_CRS)
-    if mask.rio.crs.to_string() != TARGET_CRS:
-        logging.info(f"Reprojecting mask from {mask.rio.crs} to {TARGET_CRS}")
-        mask = mask.rio.reproject(TARGET_CRS)
-
-    # rename dims to lat/lon
-    mask = mask.rename({"y": "lat", "x": "lon"})
-
-    # resample/interpolate to dataset grid
-    mask_on_grid = mask.interp(
-        lat=ds["lat"],
-        lon=ds["lon"],
-        method="nearest",
-    )
-
-    # make sure it's 0/1 or True/False
-    logging.info("Loaded wind mask")
-    return (mask_on_grid == 1)
 
 
-def load_time_series_zarr():
+
+def load_time_series_zarr(rcp_scenario):
     """Load the climate-impacted time series zarr dataset and apply mask."""
     logging.info(f"Start loading zarr dataset")
-    ds = xr.open_zarr(CLIMATE_WIND_DIR)
-    # logging.info("Loading mask file")
-    # mask_on_grid = load_wind_mask_to_grid(ds)  # dims: lat, lon, bool
-
-    # valid = mask_on_grid               # True where you keep data
-
-    # # keep only lat that have at least one True over lon
-    # lat_keep = valid["lat"].where(valid.any("lon"), drop=True)
-    # # keep only lon that have at least one True over lat
-    # lon_keep = valid["lon"].where(valid.any("lat"), drop=True)
-
-    # # subset ds once
-    # ds = ds.sel(lat=lat_keep, lon=lon_keep)               # broadcast to (time, lat, lon)
-    logging.info("Applied wind mask to dataset")
-    # check that there is still data after masking
-    #valid_count = ds["E-92_2350"].isel(time=0).count().compute()
-    #logging.info(f"Non-NaN points after masking: {int(valid_count)}")
+    zarr_file = f"{CLIMATE_WIND_DIR}/wind_power_{rcp_scenario}.zarr"
+    ds = xr.open_zarr(zarr_file)
 
     years = sorted(set(ds["time"].dt.year.values))
     logging.info(f"Available years in the dataset (after mask): {years}")
@@ -438,88 +406,90 @@ def create_node_dict_from_turbine(
     return node_dict
 
 
-def main():
+def main(mode, rcp_scenario="rcp85", test_mode=False):
     print("Creating node_dict with climate-impacted data...")
     bio_scenarios = ['current']
     for bio_scenario in bio_scenarios:
-        TURBINE_DICT_PATH = f"{TURBINE_DICT_DIR}/turbine_dict_climate_{bio_scenario}_rcp85.pkl"
-        print(TURBINE_DICT_PATH)
+        TURBINE_DICT_PATH = f"{TURBINE_DICT_DIR}/turbine_dict_climate_{bio_scenario}_{rcp_scenario}.pkl"
+
         ####### CREATE TURBINE DICT WITH CLIMATE DATA #######
-        gdf = load_wind_trubine_placement(bio_scenario)
-        ds, years = load_time_series_zarr()
+        if mode == 'create_turbine_dict':
 
-        # # OPTIONAL: if you really want an on-disk copy, use NetCDF instead:
-        # out_path_ds = (
-        #     "data\\2_intermediate_files\\wind\\turbine_dict_climate"
-        #     f"\\zarr_dataset_{bio_scenario}.nc"
-        # )
-        # os.makedirs(os.path.dirname(out_path_ds), exist_ok=True)
-        # ds.to_netcdf(out_path_ds)
-
-        logging.info(f"loaded zarr dataset for years: {years}")
-        turbine_dict = build_turbine_dict_light(
-            gdf=gdf,
-            ds=ds,
-            var_name="E-92_2350",
-            year=2030,  # small test
-        )
+            gdf = load_wind_trubine_placement(bio_scenario, test_mode)
+            ds, years = load_time_series_zarr(rcp_scenario=rcp_scenario)
 
 
-        print(turbine_dict[list(turbine_dict.keys())[0]])
+            logging.info(f"loaded zarr dataset for years: {years}")
+            turbine_dict = build_turbine_dict_light(
+                gdf=gdf,
+                ds=ds,
+                var_name="E-92_2350",
+                year=2030,  # small test
+            )
 
-        os.makedirs(os.path.dirname(TURBINE_DICT_PATH), exist_ok=True)
-        with open(TURBINE_DICT_PATH, "wb") as f:
-            pickle.dump(turbine_dict, f)
 
-        # ####### CREATE NODE DICT WITH AGGREGATED DATA #######
-        # chheck turbine_dict exists
-        # if os.path.exists(TURBINE_DICT_PATH):
-        #     with open(TURBINE_DICT_PATH, "rb") as f:
-        #         turbine_dict = pickle.load(f)
-        # else:
-        #     logging.error(f"Turbine dict not found at {TURBINE_DICT_PATH}")
-        #     continue
-        # logging.info("Loaded turbine_dict from disk")
+            print(turbine_dict[list(turbine_dict.keys())[0]])
 
-        # # 1) build df, cells
-        # df, cells = tubine_dict_to_dataframe(turbine_dict)
+            os.makedirs(os.path.dirname(TURBINE_DICT_PATH), exist_ok=True)
+            with open(TURBINE_DICT_PATH, "wb") as f:
+                pickle.dump(turbine_dict, f)
 
-        # # 2) shrink for test mode
-        # if TEST_MODE:
-        #     cells = cells.head(N_CELLS_TEST)
-        #     logging.info(f"TEST_MODE: using only {len(cells)} grid cells")
+        ####### CREATE NODE DICT WITH AGGREGATED DATA #######
+        #check turbine_dict exists
+        elif mode == 'create_node_dict':
+            if os.path.exists(TURBINE_DICT_PATH):
+                with open(TURBINE_DICT_PATH, "rb") as f:
+                    turbine_dict = pickle.load(f)
+            else:
+                logging.error(f"Turbine dict not found at {TURBINE_DICT_PATH}")
+                continue
+            logging.info("Loaded turbine_dict from disk")
 
-        #     df = df[df["cell_id"].isin(cells.index)]
-        #     logging.info(f"TEST_MODE: df reduced to {len(df)} rows for selected cells")
+            # 1) build df, cells
+            df, cells = tubine_dict_to_dataframe(turbine_dict)
 
-        # # 3) load ds + create da_cells only for selected cells
-        # ds, years = load_time_series_zarr()
-        # for year in years:
-        #     da_cells = create_cf_profiles_for_cells(
-        #         ds,
-        #         cells,
-        #         var_name="E-92_2350",
-        #         years=[year],
-        #     )
-        #     logging.info("Created capacity factor profiles for cells")
+            # 2) shrink for test mode
+            if test_mode:
+                cells = cells.head(N_CELLS_TEST)
+                logging.info(f"TEST_MODE: using only {len(cells)} grid cells")
 
-        #     group_cell, group_nb = aggregate_cf_bins(df)
-        #     logging.info("Grouped data to node and CF bin level")
+                df = df[df["cell_id"].isin(cells.index)]
+                logging.info(f"TEST_MODE: df reduced to {len(df)} rows for selected cells")
 
-        #     node_dict = create_node_dict_from_turbine(
-        #         group_cell,
-        #         group_nb,
-        #         da_cells,
-        #     )
-        #     logging.info("Created node_dict with aggregated data")
+            # 3) load ds + create da_cells only for selected cells
+            ds, years = load_time_series_zarr(rcp_scenario=rcp_scenario)
+            for year in years:
+                da_cells = create_cf_profiles_for_cells(
+                    ds,
+                    cells,
+                    var_name="E-92_2350",
+                    years=[year],
+                )
+                logging.info("Created capacity factor profiles for cells")
 
-        #     NODE_DICT_PATH = os.path.join(
-        #         NODE_DICT_DIR, f"node_dict_climate_{bio_scenario}_rcp85_{year}.pkl"
-        #     )
-        #     os.makedirs(os.path.dirname(NODE_DICT_PATH), exist_ok=True)
-        #     with open(NODE_DICT_PATH, "wb") as f:
-        #         pickle.dump(node_dict, f)
-        #     logging.info(f"Saved node_dict to {NODE_DICT_PATH}")
+                group_cell, group_nb = aggregate_cf_bins(df)
+                logging.info("Grouped data to node and CF bin level")
+
+                node_dict = create_node_dict_from_turbine(
+                    group_cell,
+                    group_nb,
+                    da_cells,
+                )
+                logging.info("Created node_dict with aggregated data")
+
+                NODE_DICT_PATH = os.path.join(
+                    NODE_DICT_DIR, f"node_dict_climate_{bio_scenario}_{rcp_scenario}_{year}.pkl"
+                )
+                os.makedirs(os.path.dirname(NODE_DICT_PATH), exist_ok=True)
+                with open(NODE_DICT_PATH, "wb") as f:
+                    pickle.dump(node_dict, f)
+                logging.info(f"Saved node_dict to {NODE_DICT_PATH}")
+        else:
+            logging.error(f"Unknown mode: {mode}. Available modes: create_turbine_dict, create_node_dict")
 
 if __name__ == "__main__":
-    main()
+    main(
+        mode='create_node_dict',  # 'create_turbine_dict' or 'create_node_dict'
+        rcp_scenario="rcp85", # rcp26 or rcp85
+        test_mode = False
+    )

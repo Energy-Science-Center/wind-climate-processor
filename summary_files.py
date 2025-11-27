@@ -2,7 +2,7 @@
 Script: summary_files.py
 Author: Jara Spaete
 Created: 11.07.25
-Last updated: 11.07.25
+Last updated: 27.11.25
 
 Description:
 This script generates summary files for wind energy data, aggregating municipality-level data

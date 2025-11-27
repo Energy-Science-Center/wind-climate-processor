@@ -1,93 +1,233 @@
-# s2z_climate_to_nexus
+
+# S2Z_CLIMATE_TO_NEXUS
+
+This document describes the workflow implemented in `create_node_dict_climate.py`, with a focus on:
+
+- which datasets are used,
+- where files are stored,
+- how intermediate and final files are named.
+
+Files:
+- `create_node_dict_climate.py`: Aggregate Climate-impacted wind data to bus (Nexus-E)
+- `summary_files.py`: Wind node summary of all files
+- other files: for test purposes
+
+# Aggregate Climate-impacted wind data to bus (Nexus-E)
+
+1. **Run the script**
+   ```bash
+   python create_node_dict_climate.py
+    ```
+
+2. **Make sure the input datasets are available in the correct folders**
+
+- Turbine placement
+
+     ```
+     data/1_inputs/turbine_placement/
+     2025-09-30_turbine_placement_<bio_scenario>_adjusted.geojson
+     ```
+
+     (currently `bio_scenario = "current"`)
+
+- Climate-impacted wind time series (Zarr)
+
+     ```
+     data/1_inputs/climate_wind/
+     wind_power_<rcp_scenario>.zarr
+     ```
+
+     Example: `wind_power_rcp85.zarr`
+
+- **Municipality → node mapping**
+
+     ```
+     data/1_inputs/nexuse/munis_nodes_names.pickle
+     ```
+
+3. **Define input parameters in the script**
+
+   ```python
+   main(
+       mode="create_node_dict",      # or "create_turbine_dict"
+       rcp_scenario="rcp85",         # "rcp26" or "rcp85"
+       test_mode=False
+   )
+   ```
+    - `mode`
+        - `create_turbine_dict`: assigns climate CFs to turbines
+        - `create_node_dict`: aggregates turbine data to node level
+    - `rcp_scenario`
+        - climate scenario used for Zarr input and output naming
+    - `test_mode`
+        - `True`: reduced dataset for fast testing
+        - `False`: full dataset
+
+
+# Datasets
+
+## Input datasets
+
+* **Turbine placement (GeoJSON)**
+  • turbine locations with municipality and public acceptance  
+  • reprojected to `EPSG:4326`  
+  • fixed turbine capacity: `P = 2.35 MW`  
+  • directory:  
+
+  ```
+  data/1_inputs/turbine_placement/
+  ```
+
+* **Climate-impacted wind power (Zarr)**
+  • hourly wind power time series per `lat`/`lon`  
+  • multiple RCPs and years  
+  • main variable used: `E-92_2350`  
+  • directory:  
+
+  ```
+  data/1_inputs/climate_wind/
+  ```
+
+* **Municipality → node mapping (Pickle)**
+  • dictionary: `{municipality_name: node_name}`  
+  • directory:  
+
+  ```
+  data/1_inputs/nexuse/munis_nodes_names.pickle
+  ```
+
+## Intermediate and final datasets
+
+### Turbine-level climate dictionary (intermediate)
+
+* **Turbine dictionary**
+  • one entry per turbine with climate CF and grid mapping  
+  • includes: municipality, node, CF bin, annual CF, grid distance  
+  • stored as:  
+
+  ```
+  data/2_intermediate_files/turbine_dict_climate/
+  turbine_dict_climate_<bio_scenario>_<rcp_scenario>.pkl
+  ```
+
+---
+
+### Node-level aggregated wind dictionary (final)
+
+* **Node dictionary per year**
+  • turbines aggregated by `(node_name, CF bin)`  
+  • weighted representative profiles  
+  • metrics per bin and node:  
+
+  * number of turbines `N`  
+  * installed capacity `P` [MW]  
+  * annual energy `E_ann` [GWh]  
+  * winter energy `E_win` [GWh]  
+  * mean annual capacity factor `cf_mean`  
+  * representative power profile `np_profile`  
+    • stored as:
+
+  ```
+  data/3_final_files/wind/wind_node_dict_incr_climate/
+  node_dict_climate_<bio_scenario>_<rcp_scenario>_<year>.pkl
+  ```
+
+---
 
 
 
-## Getting started
+# Wind node summary 
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+This script summarizes node-level wind data from `node_dict_climate` files into simple tables for quick checks:
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+- fast comparison of multiple years and datasets,
+- sanity checks of capacities, energy, and CFs,
+- compact Excel outputs for further analysis.
 
-## Add your files
+---
 
-- [ ] [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-- [ ] [Add files using the command line](https://docs.gitlab.com/ee/gitlab-basics/add-file.html#add-a-file-using-the-command-line) or push an existing Git repository with the following command:
+# How to use
 
-```
-cd existing_repo
-git remote add origin https://gitlab.ethz.ch/jaraspaete/s2z_climate_to_nexus.git
-git branch -M main
-git push -uf origin main
-```
+1. **Run the script**
 
-## Integrate with your tools
+   ```bash
+   python summary_files.py
+    ```
 
-- [ ] [Set up project integrations](https://gitlab.ethz.ch/jaraspaete/s2z_climate_to_nexus/-/settings/integrations)
+2. **Make sure the input datasets are available**
 
-## Collaborate with your team
+   The script expects node-level output files from the climate workflow:
 
-- [ ] [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-- [ ] [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-- [ ] [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-- [ ] [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-- [ ] [Set auto-merge](https://docs.gitlab.com/ee/user/project/merge_requests/merge_when_pipeline_succeeds.html)
+    - **Node dictionaries (per dataset and year)**
 
-## Test and Deploy
+     ```
+     data/3_final_files/wind/wind_node_dict_incr_climate/
+     node_dict_climate_<dataset>_<year>.pkl
+     ```
 
-Use the built-in continuous integration in GitLab.
+     Example (as in the script):
 
-- [ ] [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/index.html)
-- [ ] [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-- [ ] [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-- [ ] [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-- [ ] [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
+    - `node_dict_climate_current_2039.pkl`
+    - `node_dict_climate_current_2050.pkl`
+    - `node_dict_climate_current_2016.pkl`
 
-***
+3. **Adjust settings (optional)**
 
-# Editing this README
+   In `main()` you can change:
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+   ```python
+   datasets = ["current"]                 # list of dataset names
+   years = ["2039", "2050", "2016"]      # years to summarize
+   seasons = ["sum", "annual_opti", "winter_opti"]
+   ```
 
-## Suggestions for a good README
+    - `datasets`: which node_dict variants to read
+    - `years`: which years to include in the summary
+    - `seasons`: which seasonal keys from the node_dict to process
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+---
 
-## Name
-Choose a self-explaining name for your project.
+# Datasets
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+## Input datasets
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+### Node-level climate dictionaries (Pickle)
+- Output from `create_node_dict_climate.py`, one file per `<dataset>, <year>`:
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+- structure:
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+    ```python
+    node_dict[node_name][cf_bin][season] = {
+        "N": ...,
+        "P": ...,
+        "E_ann": ...,
+        "E_win": ...,
+        "cf_mean": ...,
+        # plus np_profile in the original node_dict (not used here)
+    }
+    ```
+- directory:
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+    ```text
+    data/3_final_files/wind/wind_node_dict_incr_climate/
+    ```
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+## Output datasets
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+### Node summary (Excel)
+Aggregated overview per dataset, year, node, and CF bin (summed over seasons):
+- columns:
+    -  `dataset`, `year`, `node`, `cf_bin`,
+    -  `N` (number of turbines),
+    -  `P` (installed capacity, mean over seasons),
+    -  `E_ann`, `E_win` (summed over seasons),
+    -  `cf_mean` (mean over seasons)
+- stored as:
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+    ```text
+    data/3_final_files/summary_files/node_dict_summary3.xlsx
+    ```
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+This gives a compact table you can use to quickly check if your node-level outputs look reasonable across years and scenarios.
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
