@@ -32,37 +32,40 @@ def load_pickle(path):
     with open(path, "rb") as f:
         return pickle.load(f)
 
-def summarize_node_dict(dataset, seasons, years=None):
+def summarize_node_dict(dataset, seasons, years=None, pa_thresholds=None, rcps=None):
     """ Summarizes node-level data from the node dictionary."""
     
     
     rows = []
-    for year in years or [None]:
-        print(year)
+    for rcp in rcps or None:
+        for year in years or [None]:
+            print(year)
+            for pa_threshold in pa_thresholds or [None]:
 
-        data = load_pickle(f"{NODE_DICT_DIR}\\node_dict_climate_{dataset}_{year}.pkl")
+                data = load_pickle(f"{NODE_DICT_DIR}/node_dict_climate_{dataset}_{rcp}_{year}_pa{pa_threshold}.pkl")
 
 
-        for node, bins in data.items():
-            if "exclude" in node.lower():
-                continue
-            for cf_bin, values in bins.items():
-                for season in seasons:
-                    metrics = values.get(season, {})
-                    rows.append({
-                        "dataset": dataset,
-                        # "public_acceptance": public_acceptance,
-                        # "threshold": threshold_name,
-                        "year": year,
-                        "node": node,
-                        "season": season,
-                        "cf_bin": int(cf_bin.replace("cf_bin", "")),
-                        "N": metrics.get("N"),
-                        "P": metrics.get("P"),
-                        "E_ann": metrics.get("E_ann"),
-                        "E_win": metrics.get("E_win"),
-                        "cf_mean": metrics.get("cf_mean"),
-                    })
+                for node, bins in data.items():
+                    if "exclude" in node.lower():
+                        continue
+                    for cf_bin, values in bins.items():
+                        for season in seasons:
+                            metrics = values.get(season, {})
+                            rows.append({
+                                "dataset": dataset,
+                                "rcp": rcp,
+                                "public_acceptance": pa_threshold,
+                                # "threshold": threshold_name,
+                                "year": year,
+                                "node": node,
+                                "season": season,
+                                "cf_bin": int(cf_bin.replace("cf_bin", "")),
+                                "N": metrics.get("N"),
+                                "P": metrics.get("P"),
+                                "E_ann": metrics.get("E_ann"),
+                                "E_win": metrics.get("E_win"),
+                                "cf_mean": metrics.get("cf_mean"),
+                            })
     return pd.DataFrame(rows)
 
 
@@ -96,27 +99,29 @@ def group_and_summarize(df, group_keys, cf_col="cf_mean", label=None):
 
     return pd.concat([all_data, total], ignore_index=True).assign(data_structure=label)
 
-def main(thresholds=[0, 0.3, 0.6]):
+def main():
     #datasets = ["current", "target"]
-    years = ["2039","2050","2016"]
+    years = ["2039","2050","2030"]
     # seasons = ["annual_opti", "winter_opti"]
-    datasets = ["current"]
+    datasets = ["current","target"]
+    rcps = ["rcp26"]
     seasons = ["sum","annual_opti", "winter_opti"]
+    thresholds=['00', '06']
 
 
     
     Path(SUMMARY_DIR).mkdir(parents=True, exist_ok=True)
     output_folder_climate = "data\\3_final_files\\wind\\wind_node_dict_incr_climate"
     # Node summary  
-    df_nodes = pd.concat([summarize_node_dict(d, seasons, years) for d in datasets], ignore_index=True)
+    df_nodes = pd.concat([summarize_node_dict(d, seasons, years, thresholds, rcps) for d in datasets], ignore_index=True)
 
-    df_nodes.dropna(subset=["N", "P", "cf_mean"], how="all", inplace=True)
+    df_nodes.dropna(subset=["N", "P",  "cf_mean"], how="all", inplace=True)
     #cols_order = ["dataset", "season", "node","public_acceptance", "threshold", "cf_bin", "N", "P", "E_ann", "E_win", "cf_mean"]
-    cols_order = ["dataset","year","node","season","cf_bin",  "N", "P", "E_ann", "E_win", "cf_mean"]
+    cols_order = ["dataset","year","node","season","rcp", "public_acceptance","cf_bin",  "N", "P", "E_ann", "E_win", "cf_mean"]
     df_nodes = order_columns(df_nodes, cols_order)
     df_nodes_without_season = (
     df_nodes
-    .groupby(["dataset","year","node","cf_bin"], as_index=False)
+    .groupby(["dataset","rcp","public_acceptance", "year","node","cf_bin"], as_index=False)
     .agg({
         "N": "sum",
         "P": "mean",
@@ -127,7 +132,7 @@ def main(thresholds=[0, 0.3, 0.6]):
 )
     
 
-    df_nodes_without_season.to_excel(os.path.join(SUMMARY_DIR, "node_dict_summary3.xlsx"), index=False)
+    df_nodes_without_season.to_excel(os.path.join(SUMMARY_DIR, "2025-11-28_node_dict_summary.xlsx"), index=False)
     #logging.info(f"Node summary saved to {os.path.join(SUMMARY_DIR, "node_dict_summary.xlsx")}")
 
 
