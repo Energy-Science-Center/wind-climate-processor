@@ -3,3 +3,6 @@ data/1_inputs/climate_wind/wind_power_rcp85.zarr/
 .venv/
 *.out
 data/1_inputs/swissBOUNDARIES3D_1_3_TLM_LANDESGEBIET/
+data/3_final_files/wind/wind_node_dict_incr_climate/rcp26/
+data/3_final_files/wind/wind_node_dict_incr_climate/rcp85/
+test2.py
