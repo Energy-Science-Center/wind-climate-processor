@@ -124,7 +124,7 @@ def main():
     .groupby(["dataset","rcp","public_acceptance", "year","node","cf_bin"], as_index=False)
     .agg({
         "N": "sum",
-        "P": "mean",
+        "P": "sum",
         "E_ann": "sum",
         "E_win": "sum",
         "cf_mean": "mean"
