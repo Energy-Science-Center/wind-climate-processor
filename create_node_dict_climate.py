@@ -405,11 +405,20 @@ def create_node_dict_from_turbine(
 
     return node_dict
 
+def filter_turbine_dict_public_acceptance(turbine_dict, threshold):
+    return {
+        tid: data
+        for tid, data in turbine_dict.items()
+        if data.get("public_acceptance", np.nan) >= threshold
+    }
 
-def main(mode, rcp_scenario="rcp85", test_mode=False):
-    print("Creating node_dict with climate-impacted data...")
+
+
+def main(mode, rcp_scenario="rcp85", test_mode=False, public_acceptance_threshold=None):
+    logging.info(f"Running simulation with: \n mode={mode}, \n rcp_scenario={rcp_scenario}, \n test_mode={test_mode}, \n public_acceptance_threshold={public_acceptance_threshold}")
     bio_scenarios = ['current']
     for bio_scenario in bio_scenarios:
+        logging.info(f"Processing bio scenario: {bio_scenario} for rcp: {rcp_scenario}")
         TURBINE_DICT_PATH = f"{TURBINE_DICT_DIR}/turbine_dict_climate_{bio_scenario}_{rcp_scenario}.pkl"
 
         ####### CREATE TURBINE DICT WITH CLIMATE DATA #######
@@ -424,7 +433,7 @@ def main(mode, rcp_scenario="rcp85", test_mode=False):
                 gdf=gdf,
                 ds=ds,
                 var_name="E-92_2350",
-                year=2030,  # small test
+                year=2039,  # small test
             )
 
 
@@ -444,6 +453,10 @@ def main(mode, rcp_scenario="rcp85", test_mode=False):
                 logging.error(f"Turbine dict not found at {TURBINE_DICT_PATH}")
                 continue
             logging.info("Loaded turbine_dict from disk")
+
+            if public_acceptance_threshold:
+                turbine_dict = filter_turbine_dict_public_acceptance(turbine_dict, public_acceptance_threshold)
+                public_acceptance_name = str(public_acceptance_threshold).replace('.','')
 
             # 1) build df, cells
             df, cells = tubine_dict_to_dataframe(turbine_dict)
@@ -476,10 +489,14 @@ def main(mode, rcp_scenario="rcp85", test_mode=False):
                     da_cells,
                 )
                 logging.info("Created node_dict with aggregated data")
-
-                NODE_DICT_PATH = os.path.join(
-                    NODE_DICT_DIR, f"node_dict_climate_{bio_scenario}_{rcp_scenario}_{year}.pkl"
-                )
+                if public_acceptance_threshold:
+                    NODE_DICT_PATH = os.path.join(
+                        NODE_DICT_DIR, f"node_dict_climate_{bio_scenario}_{rcp_scenario}_{year}_pa{public_acceptance_name}.pkl"
+                    )
+                else:
+                    NODE_DICT_PATH = os.path.join(
+                        NODE_DICT_DIR, f"node_dict_climate_{bio_scenario}_{rcp_scenario}_{year}_pa00.pkl"
+                    )
                 os.makedirs(os.path.dirname(NODE_DICT_PATH), exist_ok=True)
                 with open(NODE_DICT_PATH, "wb") as f:
                     pickle.dump(node_dict, f)
@@ -490,6 +507,7 @@ def main(mode, rcp_scenario="rcp85", test_mode=False):
 if __name__ == "__main__":
     main(
         mode='create_node_dict',  # 'create_turbine_dict' or 'create_node_dict'
-        rcp_scenario="rcp85", # rcp26 or rcp85
-        test_mode = False
+        rcp_scenario="rcp26", # rcp26 or rcp85
+        test_mode = False, 
+        public_acceptance_threshold = 0.6
     )
