@@ -416,7 +416,7 @@ def filter_turbine_dict_public_acceptance(turbine_dict, threshold):
 
 def main(mode, rcp_scenario, test_mode=False, public_acceptance_threshold=None):
     logging.info(f"Running simulation with: \n mode={mode}, \n rcp_scenario={rcp_scenario}, \n test_mode={test_mode}, \n public_acceptance_threshold={public_acceptance_threshold}")
-    bio_scenarios = ['current']
+    bio_scenarios = ['current', 'target']
     for bio_scenario in bio_scenarios:
         logging.info(f"Processing bio scenario: {bio_scenario} for rcp: {rcp_scenario}")
         TURBINE_DICT_PATH = f"{TURBINE_DICT_DIR}/turbine_dict_climate_{bio_scenario}_{rcp_scenario}.pkl"
@@ -506,8 +506,8 @@ def main(mode, rcp_scenario, test_mode=False, public_acceptance_threshold=None):
 
 if __name__ == "__main__":
     main(
-        mode='create_turbine_dict',  # 'create_turbine_dict' or 'create_node_dict'
+        mode='create_node_dict',  # 'create_turbine_dict' or 'create_node_dict'
         rcp_scenario="rcp85", # rcp26 or rcp85
-        test_mode = True, 
-        public_acceptance_threshold = None
+        test_mode = False, 
+        public_acceptance_threshold = 0.6
     )

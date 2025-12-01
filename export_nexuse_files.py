@@ -345,6 +345,6 @@ def main(parent_dir, rcps, bios, pas):
 if __name__ == "__main__":
     main(
         parent_dir = "data/3_final_files/wind/wind_node_dict_incr_climate",
-        rcps=["rcp26"],
+        rcps=["rcp85"],
         bios=["current", "target"],
         pas=["00", "06"])

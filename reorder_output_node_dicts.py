@@ -15,7 +15,7 @@ YEAR_MAP = {
     },
     "rcp85": {
         2030: 2030,
-        2902: 2040,
+        2042: 2040,
         2048: 2050,
     },
 }
@@ -167,6 +167,10 @@ def rename_and_move_node_dicts(base_dir: str | Path,
             "Processing group rcp=%s, bio=%s, public=%s with %d files",
             rcp, bio, public, len(file_infos),
         )
+        # skip rcp26
+        if rcp == "rcp26":
+            logging.info("  Skipping rcp26 group.")
+            continue
 
         node_dict_all_years = {}
 
@@ -186,7 +190,7 @@ def rename_and_move_node_dicts(base_dir: str | Path,
             summary.append((src, (rcp, bio, public), year_orig, year_target))
 
         # store one combined file per folder
-        target_dir = base_dir / rcp / f"bio_{bio}" / f"public{public}"
+        target_dir = base_dir / "node_dicts" / rcp / f"bio_{bio}" / f"public{public}"
         target_dir.mkdir(parents=True, exist_ok=True)
         dst = target_dir / "node_dict.pkl"
 
@@ -200,6 +204,7 @@ def rename_and_move_node_dicts(base_dir: str | Path,
             "  %s  |  (%s, %s, %s)  |  %s -> %s  -> node_dict.pkl",
             src.name, rcp, bio, public, year_orig, year_target,
         )
+    
 
     return summary
 
