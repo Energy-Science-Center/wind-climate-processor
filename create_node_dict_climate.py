@@ -507,7 +507,7 @@ def main(mode, rcp_scenario, test_mode=False, public_acceptance_threshold=None):
 if __name__ == "__main__":
     main(
         mode='create_node_dict',  # 'create_turbine_dict' or 'create_node_dict'
-        rcp_scenario="rcp85", # rcp26 or rcp85
+        rcp_scenario="rcp26", # rcp26 or rcp85
         test_mode = False, 
         public_acceptance_threshold = 0.6
     )

@@ -30,7 +30,7 @@ def create_folder_structure(base_dir: str | Path) -> None:
     for rcp in rcps:
         for bio in bios:
             for pub in publics:
-                path = base_dir / rcp / f"bio_{bio}" / f"public{pub}"
+                path = base_dir / "node_dicts" / rcp / f"bio_{bio}" / f"public{pub}"
                 path.mkdir(parents=True, exist_ok=True)
                 logging.info("Ensured folder exists: %s", path)
 
@@ -167,9 +167,9 @@ def rename_and_move_node_dicts(base_dir: str | Path,
             "Processing group rcp=%s, bio=%s, public=%s with %d files",
             rcp, bio, public, len(file_infos),
         )
-        # skip rcp26
-        if rcp == "rcp26":
-            logging.info("  Skipping rcp26 group.")
+        # skip rcp85
+        if rcp == "rcp85":
+            logging.info("  Skipping rcp85 group.")
             continue
 
         node_dict_all_years = {}
