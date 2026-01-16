@@ -101,12 +101,14 @@ def group_and_summarize(df, group_keys, cf_col="cf_mean", label=None):
 
 def main():
     #datasets = ["current", "target"]
-    years = ["2039","2050","2030"]
+    # years = ["2039","2050","2030"]
+    years = [2030, 2042, 2048]
     # seasons = ["annual_opti", "winter_opti"]
-    datasets = ["current","target"]
-    rcps = ["rcp26"]
+    # datasets = ["current","target"]
+    datasets = ["current"]
+    rcps = ["rcp85"]
     seasons = ["sum","annual_opti", "winter_opti"]
-    thresholds=['00', '06']
+    thresholds=['00']
 
 
     

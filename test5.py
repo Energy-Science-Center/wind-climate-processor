@@ -1,6 +1,6 @@
 import zarr
 
-store = zarr.DirectoryStore("C:/Users/jspaete/Downloads/wind/wind_power_rcp26.zarr")
+store = zarr.DirectoryStore("data/1_inputs/climate_wind/wind_power_rcp85.zarr")
 root = zarr.open(store, mode="r")
 arr = root["E-92_2350"]
 
