@@ -49,7 +49,7 @@ TURBINE_PLACEMENT_FOLDER = "data/1_inputs/turbine_placement"
 WIND_MASK_PATH = "data/1_inputs/wind-topo_turbine_mask/wind-topo_turbine_mask.tif"
 MUN_TO_NODE_UPDATED_FILE = "data/1_inputs/nexuse/munis_nodes_names.pickle"
 TARGET_CRS = "EPSG:4326"  # WGS84 lat/lon
-CLIMATE_WIND_DIR = "data/1_inputs/climate_wind"  # adjust to your folder
+CLIMATE_WIND_DIR = "data/1_inputs/climate_wind/capacity_factor_1h_250m"  # adjust to your folder
 # available years for rcp85: 2030, 2042, 2048
 BIN_EDGES = [0, 0.15, 0.2, 0.25, 0.3, 1]
 BIN_LABELS = ["cf_bin5", "cf_bin4", "cf_bin3", "cf_bin2", "cf_bin1"]
@@ -120,6 +120,42 @@ def load_time_series_zarr(rcp_scenario):
     logging.info(f"Available years in the dataset (after mask): {years}")
 
     return ds, years
+
+
+def align_climate_to_mask_grid(ds, var_name="E-92_2350"):
+    """Align climate grid to the mask grid by shifting coordinates only (no resample).
+
+    This keeps the time dimension intact and just adjusts `lat`/`lon` so nearest
+    selection hits the intended cells. It avoids reprojecting the full 3D array.
+    """
+    da = ds[var_name]
+
+    # Load mask and compute upper-left pixel center in EPSG:4326
+    mask = rxr.open_rasterio(WIND_MASK_PATH, masked=True).squeeze()
+    mask = mask.rio.write_crs(TARGET_CRS, inplace=False)
+    tf = mask.rio.transform()
+    resx, resy = tf.a, tf.e  # resy is negative in north-up rasters
+    ul_center_lon = tf.c + resx / 2.0
+    ul_center_lat = tf.f + resy / 2.0
+
+    # Current climate UL center from coords (assumes lat descending, lon ascending)
+    lon0 = float(da["lon"].values[0])
+    lat0 = float(da["lat"].values[0])
+
+    dlon = ul_center_lon - lon0
+    dlat = ul_center_lat - lat0
+
+    da_shifted = da.assign_coords(
+        lon=("lon", da["lon"].values + dlon),
+        lat=("lat", da["lat"].values + dlat),
+    )
+
+    logging.info(
+        f"Shifted climate coords by Δlon={dlon:.8f}, Δlat={dlat:.8f}; "
+        f"mask res=({resx}, {resy})"
+    )
+
+    return da_shifted.to_dataset(name=var_name)
 
 
 def build_turbine_dict_light(
@@ -416,7 +452,8 @@ def filter_turbine_dict_public_acceptance(turbine_dict, threshold):
 
 def main(mode, rcp_scenario, test_mode=False, public_acceptance_threshold=None):
     logging.info(f"Running simulation with: \n mode={mode}, \n rcp_scenario={rcp_scenario}, \n test_mode={test_mode}, \n public_acceptance_threshold={public_acceptance_threshold}")
-    bio_scenarios = ['current', 'target']
+    #bio_scenarios = ['current', 'target']
+    bio_scenarios = ['current']  # for testing
     for bio_scenario in bio_scenarios:
         logging.info(f"Processing bio scenario: {bio_scenario} for rcp: {rcp_scenario}")
         TURBINE_DICT_PATH = f"{TURBINE_DICT_DIR}/turbine_dict_climate_{bio_scenario}_{rcp_scenario}.pkl"
@@ -426,6 +463,7 @@ def main(mode, rcp_scenario, test_mode=False, public_acceptance_threshold=None):
 
             gdf = load_wind_trubine_placement(bio_scenario, test_mode)
             ds, years = load_time_series_zarr(rcp_scenario=rcp_scenario)
+            #ds = align_climate_to_mask_grid(ds_raw, var_name="E-92_2350")
 
 
             logging.info(f"loaded zarr dataset for years: {years}")
@@ -458,49 +496,69 @@ def main(mode, rcp_scenario, test_mode=False, public_acceptance_threshold=None):
                 turbine_dict = filter_turbine_dict_public_acceptance(turbine_dict, public_acceptance_threshold)
                 public_acceptance_name = str(public_acceptance_threshold).replace('.','')
 
+            # delet {2039: ...} from cf_ann to reduce size and store it as float
+            for tid in turbine_dict:
+                if 'cf_ann' in turbine_dict[tid]:
+                    turbine_dict[tid]['cf_ann'] = float(list(turbine_dict[tid]['cf_ann'].values())[0])
+            # create df from turbine_dict
+            df_turbine_dict = pd.DataFrame.from_dict(turbine_dict, orient='index').reset_index().rename(columns={'index':'tid'})
+
+            # df_turbine_dict to geoDataFrame on grid_lat and gird_lon using geopandas
+            gdf_turbine_dict = gpd.GeoDataFrame(
+                df_turbine_dict,
+                geometry=gpd.points_from_xy(df_turbine_dict.grid_lon, df_turbine_dict.grid_lat),
+                crs=TARGET_CRS
+            )
+
+            # save gdf_turbine_dict to geojson for checking
+            gdf_turbine_dict.to_file("data\\2_intermediate_files\\check_turbine_placement\\gdf_turbine_not_shifted.geojson", driver='GeoJSON')
+            logging.info(f"Created dataframe from turbine_dict with {len(df_turbine_dict)} turbines")
+
             # 1) build df, cells
             df, cells = tubine_dict_to_dataframe(turbine_dict)
+            # save df 
+            df_turbine_dict.to_csv("data\\2_intermediate_files\\check_turbine_placement\\df_turbine.csv", index=False)
 
-            # 2) shrink for test mode
-            if test_mode:
-                cells = cells.head(N_CELLS_TEST)
-                logging.info(f"TEST_MODE: using only {len(cells)} grid cells")
+            # # 2) shrink for test mode
+            # if test_mode:
+            #     cells = cells.head(N_CELLS_TEST)
+            #     logging.info(f"TEST_MODE: using only {len(cells)} grid cells")
 
-                df = df[df["cell_id"].isin(cells.index)]
-                logging.info(f"TEST_MODE: df reduced to {len(df)} rows for selected cells")
+            #     df = df[df["cell_id"].isin(cells.index)]
+            #     logging.info(f"TEST_MODE: df reduced to {len(df)} rows for selected cells")
 
-            # 3) load ds + create da_cells only for selected cells
-            ds, years = load_time_series_zarr(rcp_scenario=rcp_scenario)
-            for year in years:
-                da_cells = create_cf_profiles_for_cells(
-                    ds,
-                    cells,
-                    var_name="E-92_2350",
-                    years=[year],
-                )
-                logging.info("Created capacity factor profiles for cells")
+            # # 3) load ds + create da_cells only for selected cells
+            # ds, years = load_time_series_zarr(rcp_scenario=rcp_scenario)
+            # for year in years:
+            #     da_cells = create_cf_profiles_for_cells(
+            #         ds,
+            #         cells,
+            #         var_name="E-92_2350",
+            #         years=[year],
+            #     )
+            #     logging.info("Created capacity factor profiles for cells")
 
-                group_cell, group_nb = aggregate_cf_bins(df)
-                logging.info("Grouped data to node and CF bin level")
+            #     group_cell, group_nb = aggregate_cf_bins(df)
+            #     logging.info("Grouped data to node and CF bin level")
 
-                node_dict = create_node_dict_from_turbine(
-                    group_cell,
-                    group_nb,
-                    da_cells,
-                )
-                logging.info("Created node_dict with aggregated data")
-                if public_acceptance_threshold:
-                    NODE_DICT_PATH = os.path.join(
-                        NODE_DICT_DIR, f"node_dict_climate_{bio_scenario}_{rcp_scenario}_{year}_pa{public_acceptance_name}.pkl"
-                    )
-                else:
-                    NODE_DICT_PATH = os.path.join(
-                        NODE_DICT_DIR, f"node_dict_climate_{bio_scenario}_{rcp_scenario}_{year}_pa00.pkl"
-                    )
-                os.makedirs(os.path.dirname(NODE_DICT_PATH), exist_ok=True)
-                with open(NODE_DICT_PATH, "wb") as f:
-                    pickle.dump(node_dict, f)
-                logging.info(f"Saved node_dict to {NODE_DICT_PATH}")
+            #     node_dict = create_node_dict_from_turbine(
+            #         group_cell,
+            #         group_nb,
+            #         da_cells,
+            #     )
+            #     logging.info("Created node_dict with aggregated data")
+            #     if public_acceptance_threshold:
+            #         NODE_DICT_PATH = os.path.join(
+            #             NODE_DICT_DIR, f"node_dict_climate_{bio_scenario}_{rcp_scenario}_{year}_pa{public_acceptance_name}.pkl"
+            #         )
+            #     else:
+            #         NODE_DICT_PATH = os.path.join(
+            #             NODE_DICT_DIR, f"node_dict_climate_{bio_scenario}_{rcp_scenario}_{year}_pa00.pkl"
+            #         )
+            #     os.makedirs(os.path.dirname(NODE_DICT_PATH), exist_ok=True)
+            #     with open(NODE_DICT_PATH, "wb") as f:
+            #         pickle.dump(node_dict, f)
+            #     logging.info(f"Saved node_dict to {NODE_DICT_PATH}")
         else:
             logging.error(f"Unknown mode: {mode}. Available modes: create_turbine_dict, create_node_dict")
 
@@ -509,5 +567,5 @@ if __name__ == "__main__":
         mode='create_node_dict',  # 'create_turbine_dict' or 'create_node_dict'
         rcp_scenario="rcp26", # rcp26 or rcp85
         test_mode = False, 
-        public_acceptance_threshold = 0.6
+        public_acceptance_threshold = 00
     )
