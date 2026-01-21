@@ -47,6 +47,7 @@ logging.basicConfig(
 
 TURBINE_PLACEMENT_FOLDER = "data/1_inputs/turbine_placement"
 WIND_MASK_PATH = "data/1_inputs/wind-topo_turbine_mask/wind-topo_turbine_mask.tif"
+HISTORIC_CF_PATH = r"H:/repos/s2z_BIO2NexusE/data/1_input/wind/high-spatial/wind_power_enercon_e92_2350_98m/CH_OREES_mask_2016_1h_quarterPx_2016123118_2016123123_pow_wt_enercon_e92_2350_capacity_factor.tif"
 MUN_TO_NODE_UPDATED_FILE = "data/1_inputs/nexuse/munis_nodes_names.pickle"
 TARGET_CRS = "EPSG:4326"  # WGS84 lat/lon
 CLIMATE_WIND_DIR = "data/1_inputs/climate_wind/capacity_factor_1h_250m"  # adjust to your folder
@@ -123,36 +124,47 @@ def load_time_series_zarr(rcp_scenario):
 
 
 def align_climate_to_mask_grid(ds, var_name="E-92_2350"):
-    """Align climate grid to the mask grid by shifting coordinates only (no resample).
+    """Align climate grid to the historic capacity factor TIF grid by shifting coordinates only.
 
-    This keeps the time dimension intact and just adjusts `lat`/`lon` so nearest
-    selection hits the intended cells. It avoids reprojecting the full 3D array.
+    Compares UL pixel centers between historic CF TIF and climate grids, then shifts climate
+    coordinates to align. Keeps time dimension intact; no resample.
     """
     da = ds[var_name]
 
-    # Load mask and compute upper-left pixel center in EPSG:4326
-    mask = rxr.open_rasterio(WIND_MASK_PATH, masked=True).squeeze()
-    mask = mask.rio.write_crs(TARGET_CRS, inplace=False)
-    tf = mask.rio.transform()
+    # Load historic CF TIF and extract grid info from affine transform
+    historic_cf = rxr.open_rasterio(HISTORIC_CF_PATH, masked=True).squeeze()
+    historic_cf = historic_cf.rio.write_crs(TARGET_CRS, inplace=False)
+    tf = historic_cf.rio.transform()
+    
     resx, resy = tf.a, tf.e  # resy is negative in north-up rasters
-    ul_center_lon = tf.c + resx / 2.0
-    ul_center_lat = tf.f + resy / 2.0
-
-    # Current climate UL center from coords (assumes lat descending, lon ascending)
+    ul_x_historic = tf.c
+    ul_y_historic = tf.f
+    
+    # UL pixel CENTER (historic CF)
+    ul_lon_historic = ul_x_historic + resx / 2.0
+    ul_lat_historic = ul_y_historic + resy / 2.0
+    
+    # Climate UL CENTER from coordinates
     lon0 = float(da["lon"].values[0])
     lat0 = float(da["lat"].values[0])
-
-    dlon = ul_center_lon - lon0
-    dlat = ul_center_lat - lat0
-
+    
+    # Shift needed
+    dlon = ul_lon_historic - lon0
+    dlat = ul_lat_historic - lat0
+    
     da_shifted = da.assign_coords(
         lon=("lon", da["lon"].values + dlon),
         lat=("lat", da["lat"].values + dlat),
     )
 
     logging.info(
-        f"Shifted climate coords by Δlon={dlon:.8f}, Δlat={dlat:.8f}; "
-        f"mask res=({resx}, {resy})"
+        f"Historic CF grid: UL center=({ul_lon_historic:.8f}, {ul_lat_historic:.8f}), res=({resx:.8f}, {resy:.8f})"
+    )
+    logging.info(
+        f"Climate grid: UL center=({lon0:.8f}, {lat0:.8f})"
+    )
+    logging.info(
+        f"Applied shift: Δlon={dlon:.8f}, Δlat={dlat:.8f}"
     )
 
     return da_shifted.to_dataset(name=var_name)
@@ -456,7 +468,7 @@ def main(mode, rcp_scenario, test_mode=False, public_acceptance_threshold=None):
     bio_scenarios = ['current']  # for testing
     for bio_scenario in bio_scenarios:
         logging.info(f"Processing bio scenario: {bio_scenario} for rcp: {rcp_scenario}")
-        TURBINE_DICT_PATH = f"{TURBINE_DICT_DIR}/turbine_dict_climate_{bio_scenario}_{rcp_scenario}.pkl"
+        TURBINE_DICT_PATH = f"{TURBINE_DICT_DIR}/turbine_dict_climate_{bio_scenario}_{rcp_scenario}_shifted.pkl"
 
         ####### CREATE TURBINE DICT WITH CLIMATE DATA #######
         if mode == 'create_turbine_dict':
@@ -471,7 +483,7 @@ def main(mode, rcp_scenario, test_mode=False, public_acceptance_threshold=None):
                 gdf=gdf,
                 ds=ds,
                 var_name="E-92_2350",
-                year=2030,  # small test
+                year=2050,  # small test
             )
 
 
@@ -511,13 +523,13 @@ def main(mode, rcp_scenario, test_mode=False, public_acceptance_threshold=None):
             )
 
             # save gdf_turbine_dict to geojson for checking
-            gdf_turbine_dict.to_file("data\\2_intermediate_files\\check_turbine_placement\\gdf_turbine_not_shifted.geojson", driver='GeoJSON')
+            gdf_turbine_dict.to_file("data\\2_intermediate_files\\check_turbine_placement\\gdf_turbine_shifted.geojson", driver='GeoJSON')
             logging.info(f"Created dataframe from turbine_dict with {len(df_turbine_dict)} turbines")
 
             # 1) build df, cells
             df, cells = tubine_dict_to_dataframe(turbine_dict)
             # save df 
-            df_turbine_dict.to_csv("data\\2_intermediate_files\\check_turbine_placement\\df_turbine.csv", index=False)
+            df_turbine_dict.to_csv("data\\2_intermediate_files\\check_turbine_placement\\df_turbine_shifted.csv", index=False)
 
             # # 2) shrink for test mode
             # if test_mode:
