@@ -1,0 +1,39 @@
+[module]
+name = "wind_turbine_placement_climate"
+version = "1.0.0"
+description = "Place wind turbines on combined masks using per-RCP climate mean CF TIFs"
+author = "Jara Spaete"
+
+[masks]
+# All .tif files in this folder are processed (from s2z_BIO2NexusE combined_masks)
+folder_mask = "H:/repos/s2z_BIO2NexusE/data/3_final_files/wind/combined_masks"
+
+[paths]
+# Output directories — one sub-folder per RCP is created automatically
+output_geojson_dir    = "data/3_final_files/wind/turbine_placement/geojson"
+output_validation_dir = "data/2_intermediate_files/wind/turbine_placement/validation"
+
+# Municipality shapefile (same as BIO2NexusE)
+gdf_municipalities = "H:/repos/s2z_BIO2NexusE/data/1_input/switzerland/municipality_js/municipality_js.shp"
+
+# WindTopo NC used only for deriving the Switzerland crop extent (coordinates only, not loaded fully)
+wind_topo_nc = "data/1_inputs/climate_wind/historical_high_temporal_spatial_resolution/WindTopo_windspeed_100m_res5x.nc"
+
+# Climate zarr datasets
+climate_cf_zarr_dir    = "data/1_inputs/climate_wind/capacity_factor_1h_250m"
+# Per-RCP mean CF TIFs are saved here (computed once, reused on subsequent runs)
+climate_cf_mean_tif_dir = "data/2_intermediate_files/wind/climate_cf_mean"
+
+# Historic CF TIF used to align zarr pixel grid via coordinate shift
+# (same reference grid as BIO2NexusE)
+historic_cf_tif = "H:/repos/s2z_BIO2NexusE/data/1_input/wind/high-spatial/wind_power_enercon_e92_2350_98m/CH_OREES_mask_2016_1h_quarterPx_2016123118_2016123123_pow_wt_enercon_e92_2350_capacity_factor.tif"
+
+[processing]
+turbine_capacity_MW  = 2.35
+distance_threshold_m = 500
+CF_threshold         = 0.12
+log_level            = "INFO"
+
+[rcps]
+scenarios    = ["rcp26", "rcp85"]
+zarr_var_name = "E-92_2350"

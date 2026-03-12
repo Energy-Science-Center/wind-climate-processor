@@ -1,350 +1,539 @@
+"""
+Module: export_nexuse_files_climate
+Author: Jara Spaete
+Created: 2026-03-12
+
+Description:
+Exports node-level NetCDF files to Nexus-E profiles.csv and gens.csv.
+
+Follows the same structure as wind_node_nc_to_nexuse.py in s2z_BIO2NexusE.
+
+For each node_dict_*.nc file in nc_folder:
+- Year is parsed from the filename suffix: node_dict_{mask}_{rcp}_{nexus_year}.nc
+- hourly_profile (dims: node × time × bin) is scaled by installed capacity P
+  to produce 8760-hour MWh profiles.
+- Generator metadata rows are created from the node-info lookup and cost tables.
+- Outputs are written to output_dir/{nc_stem}/profiles.csv + gens.csv.
+
+Cost data (investment + FOM) is read from CSV files in costs.data_dir
+and annualized using WACC and lifetime parameters (same as BIO2NexusE).
+
+Configuration: modules_playlist/wind_node_nc_to_nexus_csv.toml
+"""
+
 import logging
+import os
 from pathlib import Path
-import pandas as pd
+
 import numpy as np
-import pickle
-import os, re
-from itertools import product
+import pandas as pd
+import xarray as xr
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s — %(levelname)s — %(message)s")
-
-
-NEXUSE_TEMPLATE_FILE = "data/1_inputs/nexuse/Nexuse_DB-Input_v48_TYNDP24-DE09_CentIvPV_template.xlsx"
-
-
-def remove_feb_29_hours(profile):
-    feb_29_start = (31 + 28) * 24
-    feb_29_end = feb_29_start + 24
-    return np.concatenate([profile[:feb_29_start], profile[feb_29_end:]])
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
 
 
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s — %(levelname)s — %(message)s"
+)
 
-def generate_new_profiles(node_dict, skip_cf_bin5=False):
-    """
-    node_dict structure:
-        node_dict[year][node][cf_bin] = {
-            "N", "E_ann", "E_win", "P", "cf_mean", "np_profile"
-        }
-    """
-    logging.info("Generating new profiles from aggregated node_dict...")
-    new_profiles = []
+# =============================================================================
+# Defaults (overridden by TOML)
+# =============================================================================
 
-    # counters per cf_bin (no season anymore)
-    bin_counts = {f"cf_bin{i}": 1 for i in range(1, 6)}
-
-
-    for year, nodes in node_dict.items():
-        logging.info(f"Processing year {year} of node dict")
-
-        for node, node_data in nodes.items():
-            if node in [np.nan, "nan"]:
-                raise ValueError(f"Invalid node: {node}")
-
-            for bin_key, bin_data in node_data.items():
-                if bin_key not in bin_counts:
-                    continue
-                if skip_cf_bin5 and bin_key == "cf_bin5":
-                    continue
-
-                profile = np.asarray(bin_data.get("np_profile", None))
-                P = bin_data.get("P", 0) or 0
-
-                if profile is None or P <= 0:
-                    continue
-
-                if len(profile) != 8760:
-                    profile = remove_feb_29_hours(profile)
-                    logging.debug(
-                        "Removed Feb 29 hours for node %s - %s (year %s)",
-                        node, bin_key, year
-                    )
-                    if len(profile) != 8760:
-                        raise ValueError(
-                            f"Profile for {node} - {bin_key} (year {year}) "
-                            f"has length {len(profile)}"
-                        )
-
-                if np.all(np.isnan(profile)) or np.all(profile == 0):
-                    continue
-
-                scaled_profile = profile * P
-                cat = bin_key[-1]
-
-                bin_index = bin_counts[bin_key]
-                name = f"CH_RES_Wind_Cd1_cat{cat}_{bin_index}"
-
-                new_profiles.append({
-                    "cf_bin": int(cat),
-                    "bin_index": bin_index,
-                    "node": node,
-                    "P": P,
-                    "Name": name,
-                    "year": int(year),
-                    "type": "WindGen",
-                    "resolution": 1,
-                    "unit": "MWh",
-                    "profile_array": scaled_profile,
-                })
-
-                bin_counts[bin_key] += 1
+DEFAULT_COST_SCENARIO   = "Reference"
+DEFAULT_COST_TECHNOLOGY = "WindOn"
+DEFAULT_COST_SIZE       = ""
+DEFAULT_COST_YEARS      = (2030, 2040, 2050)
+DEFAULT_END_YEAR_SPAN   = 9
 
 
-    # ordering only by cf_bin, then index
-    new_profiles.sort(key=lambda r: (r["cf_bin"], r["bin_index"]))
+# =============================================================================
+# Configuration
+# =============================================================================
 
-    # build final table with automatic numbering
-    final_rows = []
-    current_id = 1
-
-    for row in new_profiles:
-        profile_number = current_id
-        current_id += 1
-
-        out_row = {
-            "Profile Number": profile_number,
-            "Name": row["Name"],
-            "Country": "CH",
-            "node": row["node"],
-            "P": row["P"],
-            "year": row["year"],
-            "type": row["type"],
-            "resolution": row["resolution"],
-            "unit": row["unit"],
-        }
-
-        out_row.update({i + 1: v for i, v in enumerate(row["profile_array"])})
-
-        stats = {
-            "": "",
-            "SUM": np.nansum(row["profile_array"]),
-            "MAX": np.nanmax(row["profile_array"]),
-            "MIN": np.nanmin(row["profile_array"]),
-            "AVG": np.nanmean(row["profile_array"]),
-            "Std Dev": np.nanstd(row["profile_array"]),
-        }
-        out_row.update(stats)
-
-        final_rows.append(out_row)
-
-    logging.info("Modified profiles from node dict to nexus-e format")
-    return pd.DataFrame(final_rows)
-
-def extract_template_values(df_gens):
-    mask = df_gens['name'].astype(str).str.contains("CH_RES_Wind") & df_gens['start_year'].isin([2030, 2040, 2050])
-    filtered = df_gens[mask].copy()
-    if filtered.empty:
-        raise ValueError("No matching generator rows found.")
+def _load_config(config_path: Path) -> dict:
+    if not config_path.exists():
+        raise FileNotFoundError(f"Config not found: {config_path}")
+    with open(config_path, "rb") as f:
+        return tomllib.load(f)
 
 
-    exclude_cols = {
-        'GenNum', 'name', 'Gen_ID', 'AfemNodeNum', 'NodeCode', 'NodeName', 'NodeId',
-        'Canton', 'CantonCode', 'start_year', 'end_year (50yrNucl)',
-        'P_gen_max in 2015 (MW)', 'idProfile', 'Fixed O&M Costs (Euro/MW/yr)',
-        'Investment Cost (Euro/MWel/yr)', 'IC lookup'
+# =============================================================================
+# Cost helpers  (identical to s2z_BIO2NexusE wind_node_nc_to_nexuse.py)
+# =============================================================================
+
+def _read_cost_data(cost_data_dir: Path) -> tuple:
+    df_inv = pd.read_csv(cost_data_dir / "investment_costs.csv")
+    df_ann = pd.read_csv(cost_data_dir / "annualization_parameters.csv")
+    df_fom = pd.read_csv(cost_data_dir / "FOM_costs.csv")
+    df_conv = pd.read_csv(cost_data_dir / "currency_conversion.csv")
+    currency_conversion = {
+        (r["From"], r["To"]): r["ConversionFactor"] for _, r in df_conv.iterrows()
     }
-    template_cols = set(df_gens.columns) - exclude_cols
-    template_values = {}
-    for col in template_cols:
-        vals = filtered[col].dropna().unique()
-        template_values[col] = vals[0] if len(vals) == 1 else None
+    return df_inv, df_ann, df_fom, currency_conversion
 
+
+def _calculate_annualized_costs(df_inv, df_ann, currency_conversion) -> pd.DataFrame:
+    df = df_inv.merge(df_ann, on="Technology", how="left")
+
+    missing = df["WACC"].isna()
+    if missing.any():
+        logging.warning(
+            "No annualization params for: %s — using 5%% WACC, 30yr",
+            df.loc[missing, "Technology"].unique(),
+        )
+        df.loc[missing, "WACC"] = 0.05
+        df.loc[missing, "Lifetime"] = 30
+
+    chf_to_eur = currency_conversion.get(("CHF", "EUR"), 1.1)
+    chf_mask = df["Unit"].str.contains("CHF", na=False)
+    df["Investment_cost_EUR"] = df["Investment_cost"].copy()
+    df.loc[chf_mask, "Investment_cost_EUR"] *= chf_to_eur
+
+    wacc = df["WACC"]
+    life = df["Lifetime"]
+    df["annualization_factor"] = wacc * (1 + wacc) ** life / ((1 + wacc) ** life - 1)
+    df["annualized_cost"] = df["Investment_cost_EUR"] * df["annualization_factor"]
+    df["Size"] = df["Size"].fillna("")
+    return df.dropna(subset=["Year", "Investment_cost"])
+
+
+def _build_year_config(
+    cost_data_dir: Path,
+    technology: str = DEFAULT_COST_TECHNOLOGY,
+    scenario: str = DEFAULT_COST_SCENARIO,
+    size: str = DEFAULT_COST_SIZE,
+    years: tuple = DEFAULT_COST_YEARS,
+    ic_lookup: str = None,
+) -> dict:
+    df_inv, df_ann, df_fom, currency_conversion = _read_cost_data(cost_data_dir)
+
+    df_inv = df_inv[
+        (df_inv["Technology"] == technology) & (df_inv["Variant"] == scenario)
+    ].copy()
+    if df_inv.empty:
+        raise ValueError(f"No cost data for technology={technology}, scenario={scenario}")
+
+    df_costs = _calculate_annualized_costs(df_inv, df_ann, currency_conversion)
+    df_fom = df_fom.copy()
+    df_fom["percentage_per_annualizedCosts"] = df_fom["percentage_per_annualizedCosts"].fillna(0)
+    df_fom["annualized_costs [EUR/kW/Year]"] = df_fom["annualized_costs [EUR/kW/Year]"].fillna(0)
+
+    lookup_value = ic_lookup or technology
     year_config = {}
-    for year in [2030, 2040, 2050]:
-        cols_to_extract = [
-            'Fixed O&M Costs (Euro/MW/yr)',
-            'IC lookup',
-            'Investment Cost (Euro/MWel/yr)'
+
+    for year in years:
+        rows = df_costs[df_costs["Year"] == year]
+        if size:
+            rows = rows[rows["Size"] == size]
+        if rows.empty:
+            raise ValueError(f"No cost data for technology={technology}, year={year}, size='{size}'")
+
+        row = rows.iloc[0]
+        ann_cost_eur_mw = float(row["annualized_cost"] * 1000)
+        raw_cost_eur_mw = float(row["Investment_cost_EUR"] * 1000)
+
+        fom_row = df_fom[
+            (df_fom["Technology"] == technology) & (df_fom["Year"] == year)
         ]
-        year_subset = filtered.loc[filtered['start_year'] == year, cols_to_extract].dropna(how='all')
-        config = {}
-        for col in cols_to_extract:
-            vals = year_subset[col].dropna().unique()
-            if len(vals) != 1:
-                raise ValueError(f"Unexpected values for '{col}' in year {year}: {vals}")
-            config[col] = vals[0]
-        year_config[year] = config
+        if fom_row.empty:
+            fom_cost = 0.0
+        else:
+            fom_r = fom_row.iloc[0]
+            pct = float(fom_r["percentage_per_annualizedCosts"])
+            ann_fom = float(fom_r["annualized_costs [EUR/kW/Year]"])
+            if ann_fom > 0:
+                fom_cost = ann_fom * 1000
+            elif pct > 0:
+                fom_cost = raw_cost_eur_mw * (pct / 100)
+            else:
+                fom_cost = 0.0
 
-    return template_values, year_config, df_gens.columns.tolist()
+        year_config[year] = {
+            "Fixed O&M Costs (Euro/MW/yr)":    fom_cost,
+            "IC lookup":                        lookup_value,
+            "Investment Cost (Euro/MWel/yr)":   ann_cost_eur_mw,
+        }
 
-def build_node_info_lookup(df_gens):
-    key_cols = ['Gen_ID', 'AfemNodeNum', 'NodeCode', 'NodeName', 'NodeId', 'Canton', 'CantonCode']
+    return year_config
+
+
+# =============================================================================
+# Template helpers
+# =============================================================================
+
+def extract_template_values(
+    df_gens_template: pd.DataFrame,
+    year_config: dict,
+    years: list,
+) -> tuple:
+    """Extract reusable column values from the generator template CSV/DataFrame."""
+    if df_gens_template.empty:
+        raise ValueError("gensTemplate is empty")
+
+    template_row = df_gens_template.iloc[0]
+    exclude_cols = {
+        "GenNum", "name", "Gen_ID", "AfemNodeNum", "NodeCode", "NodeName",
+        "NodeId", "Canton", "CantonCode", "start_year", "end_year (50yrNucl)",
+        "P_gen_max in 2015 (MW)", "idProfile",
+        "Fixed O&M Costs (Euro/MW/yr)", "Investment Cost (Euro/MWel/yr)", "IC lookup",
+    }
+    template_values = {
+        col: (template_row[col] if pd.notna(template_row.get(col)) else None)
+        for col in df_gens_template.columns
+        if col not in exclude_cols
+    }
+
+    reusable_ids: list = []
+    return reusable_ids, 0, template_values, year_config, df_gens_template.columns.tolist()
+
+
+def build_node_info_lookup(df_node_codes: pd.DataFrame) -> dict:
+    """Build {NodeId: {AfemNodeNum, NodeCode, NodeName, ...}} from node-codes table."""
+    key_cols = ["AfemNodeNum", "NodeCode", "NodeName", "NodeId", "Canton", "CantonCode"]
     lookup = {}
-    grouped = df_gens.dropna(subset=['NodeId']).groupby('NodeId')
-    for node_id, group in grouped:
-        sample = group.iloc[0]
+    for node_id, grp in df_node_codes.dropna(subset=["NodeId"]).groupby("NodeId"):
+        sample = grp.iloc[0]
         lookup[node_id] = {col: sample[col] for col in key_cols}
     return lookup
 
 
-def generate_new_gens_rows(df_profiles, node_info_lookup, template_values, year_config):
+# =============================================================================
+# Profile generation
+# =============================================================================
+
+def generate_new_profiles_from_nc(
+    ds: xr.Dataset,
+    starting_id: int,
+    year: int,
+) -> tuple:
     """
-    df_profiles: output of generate_new_profiles (one row per profile)
-      - must contain columns: ['Profile Number', 'Name', 'node', 'P', 'year', ...]
+    Generate one profile row per (node, bin) with P > 0.
 
-    node_info_lookup: dict[node_id] -> {
-        'AfemNodeNum', 'NodeCode', 'NodeName',
-        'Canton', 'CantonCode'
-    }
+    Args:
+        ds:          node_dict NetCDF dataset
+        starting_id: first profile number to assign
+        year:        Nexus-E scenario year (stored in the 'year' column)
 
-    year_config: dict[start_year] -> {
-        'Fixed O&M Costs (Euro/MW/yr)',
-        'IC lookup',
-        'Investment Cost (Euro/MWel/yr)',
-        ...
-    }
-
-    GenNum is assigned sequentially from 1.
-    Year ranges are created automatically from the set of years in df_profiles:
-      - each year is a start_year
-      - end_year is (next_start_year - 1), last one goes to 2100.
+    Returns:
+        (df_profiles, next_starting_id)
     """
-    new_rows = []
-    current_id = 1
+    if "P" not in ds or "hourly_profile" not in ds:
+        raise ValueError("Dataset missing 'P' or 'hourly_profile'")
 
-    # determine automatic year ranges from df_profiles
-    years_sorted = sorted(int(y) for y in df_profiles["year"].unique())
-    year_to_end = {}
-    for i, y in enumerate(years_sorted):
-        if i < len(years_sorted) - 1:
-            year_to_end[y] = years_sorted[i + 1] - 1
-        else:
-            year_to_end[y] = 2100  # open-ended for last period
+    nodes = ds["node"].values
+    bins  = ds["bin"].values
+    rows  = []
+    profile_number = starting_id
+    bin_counts = {int(b): 1 for b in bins}
 
-    logging.info("Year ranges used for generators:")
-    for y in years_sorted:
-        logging.info("  %s -> %s", y, year_to_end[y])
+    for node in nodes:
+        for bin_idx in bins:
+            P       = float(ds["P"].sel(node=node, bin=bin_idx).values)
+            profile = ds["hourly_profile"].sel(node=node, bin=bin_idx).values
+
+            if np.isnan(P) or P <= 0:
+                continue
+            if profile is None or np.all(np.isnan(profile)) or np.all(profile == 0):
+                continue
+            if len(profile) != 8760:
+                raise ValueError(
+                    f"Profile length {len(profile)} ≠ 8760 for node={node}, bin={bin_idx}"
+                )
+
+            scaled = profile * P
+            cat    = int(bin_idx) + 1
+            suffix = str(bin_counts[int(bin_idx)])
+            name   = f"CH_RES_Wind_Cd1_cat{cat}_{suffix}"
+
+            out = {
+                "Profile Number": profile_number,
+                "Name":           name,
+                "Country":        "CH",
+                "year":           year,
+                "type":           "WindGen",
+                "resolution":     1,
+                "unit":           "MWh",
+                "node":           node,
+                "P":              P,
+            }
+            out.update({i + 1: v for i, v in enumerate(scaled)})
+            out.update(
+                {
+                    "":        "",
+                    "SUM":     np.nansum(scaled),
+                    "MAX":     np.nanmax(scaled),
+                    "MIN":     np.nanmin(scaled),
+                    "AVG":     np.nanmean(scaled),
+                    "Std Dev": np.nanstd(scaled),
+                }
+            )
+            rows.append(out)
+            bin_counts[int(bin_idx)] += 1
+            profile_number += 1
+
+    df = pd.DataFrame(rows)
+    if not df.empty:
+        df = df.sort_values("Profile Number").reset_index(drop=True)
+
+    return df, starting_id + len(df)
+
+
+# =============================================================================
+# Generator rows generation
+# =============================================================================
+
+def generate_new_gens_rows(
+    df_profiles: pd.DataFrame,
+    node_info_lookup: dict,
+    template_values: dict,
+    reusable_ids: list,
+    starting_gen_num: int,
+    year_config: dict,
+    year_pairs: list,
+) -> tuple:
+    """
+    Create one generator row per (profile, start_year/end_year pair).
+
+    Args:
+        year_pairs: list of (start_year, end_year) tuples
+
+    Returns:
+        (df_gens, next_starting_gen_num)
+    """
+    new_rows   = []
+    id_iter    = iter(reusable_ids)
+    current_id = starting_gen_num + 1
 
     for _, row in df_profiles.iterrows():
         node_id = row["node"]
-        base_name = row["Name"].rsplit("_", 1)[0].replace("CH_", "")
-        start_year = int(row["year"])
+        if node_id not in node_info_lookup:
+            logging.warning(f"Node {node_id} not in lookup — skipping gens row")
+            continue
 
-        if start_year not in year_config:
-            raise KeyError(f"start_year {start_year} not in year_config")
-        
-        year_cfg = year_config[start_year]
-        end_year = year_to_end[start_year]
-        
+        base_name = row["Name"].rsplit("_", 1)[0]
 
-        gen_num = current_id
-        current_id += 1
+        for start_year, end_year in year_pairs:
+            try:
+                gen_num = next(id_iter)
+            except StopIteration:
+                gen_num = current_id
+                current_id += 1
 
-        node_info = node_info_lookup[node_id]
+            year_cfg = year_config[start_year]
+            gen_row = {
+                "GenNum":                          gen_num,
+                "name":                            row["Name"],
+                "Gen_ID":                          f"{base_name}_{node_id}",
+                "AfemNodeNum":                     node_info_lookup[node_id]["AfemNodeNum"],
+                "NodeCode":                        node_info_lookup[node_id]["NodeCode"],
+                "NodeName":                        node_info_lookup[node_id]["NodeName"],
+                "NodeId":                          node_id,
+                "Canton":                          node_info_lookup[node_id]["Canton"],
+                "CantonCode":                      node_info_lookup[node_id]["CantonCode"],
+                "start_year":                      start_year,
+                "end_year (50yrNucl)":             end_year,
+                "P_gen_max in 2015 (MW)":          row["P"],
+                "idProfile":                       row["Profile Number"],
+                "Fixed O&M Costs (Euro/MW/yr)":    year_cfg["Fixed O&M Costs (Euro/MW/yr)"],
+                "IC lookup":                       year_cfg["IC lookup"],
+                "Investment Cost (Euro/MWel/yr)":  year_cfg["Investment Cost (Euro/MWel/yr)"],
+                **template_values,
+            }
+            new_rows.append(gen_row)
 
-        gen_row = {
-            "GenNum": gen_num,
-            "name": row["Name"],
-            "Gen_ID": f"{base_name}_{node_id}",
-            "AfemNodeNum": node_info["AfemNodeNum"],
-            "NodeCode": node_info["NodeCode"],
-            "NodeName": node_info["NodeName"],
-            "NodeId": node_id,
-            "Canton": node_info["Canton"],
-            "CantonCode": node_info["CantonCode"],
-            "start_year": start_year,
-            "end_year (50yrNucl)": end_year,
-            "P_gen_max in 2015 (MW)": row["P"],
-            "idProfile": row["Profile Number"],
-            "Fixed O&M Costs (Euro/MW/yr)": year_cfg["Fixed O&M Costs (Euro/MW/yr)"],
-            "IC lookup": year_cfg["IC lookup"],
-            "Investment Cost (Euro/MWel/yr)": year_cfg["Investment Cost (Euro/MWel/yr)"],
-            **template_values,
-        }
-
-        new_rows.append(gen_row)
-
-    logging.info("Generated %d generator rows", len(new_rows))
-    return pd.DataFrame(new_rows)
+    return pd.DataFrame(new_rows), current_id
 
 
+# =============================================================================
+# Year helpers
+# =============================================================================
 
-
-def get_node_dict(node_dict_path):
+def _parse_year_from_nc_name(nc_stem: str) -> int:
     """
-    Returns loaded node_dict from:
-    base/rcp/bio_<bio>/public<pa>/node_dict.pkl
+    Extract Nexus-E year from NC filename stem.
+    Expected format: node_dict_{mask}_{rcp}_{nexus_year}
+    Returns the last integer token.
     """
+    parts = nc_stem.split("_")
+    for part in reversed(parts):
+        if part.isdigit():
+            return int(part)
+    raise ValueError(f"Cannot parse year from NC filename: {nc_stem}")
 
 
-    if not node_dict_path.exists():
-        raise FileNotFoundError(f"node_dict not found: {node_dict_path}")
+def _build_year_pairs(years: list, end_years: dict) -> list:
+    pairs = []
+    for year in sorted(set(years)):
+        end = end_years.get(str(year), end_years.get(year, year + DEFAULT_END_YEAR_SPAN))
+        pairs.append((int(year), int(end)))
+    return pairs
 
-    with open(node_dict_path, "rb") as f:
-        node_dict = pickle.load(f)
 
-    # check if years exist
-    if not isinstance(node_dict, dict) or len(node_dict) == 0:
-        raise ValueError(f"Loaded node_dict is empty or invalid: {node_dict_path}")
+# =============================================================================
+# Single NC processing
+# =============================================================================
 
-    logging.info(
-        "Loaded node_dict from %s with years: %s",
-        node_dict_path,
-        sorted(node_dict.keys()),
+def _process_single_nc(
+    nc_path: Path,
+    output_dir: str,
+    node_info_lookup: dict,
+    template_values: dict,
+    reusable_ids: list,
+    year_config: dict,
+    year_pairs_map: dict,   # {nexus_year: (start_year, end_year)}
+    cols_order: list,
+) -> None:
+    """Process one NC file → profiles.csv + gens.csv in a named sub-folder."""
+    nc_stem = nc_path.stem.replace("node_dict_", "")
+    nc_output_dir = os.path.join(output_dir, nc_stem)
+    os.makedirs(nc_output_dir, exist_ok=True)
+
+    logging.info(f"\n{'='*60}")
+    logging.info(f"Processing: {nc_path.name}")
+    logging.info(f"Output:     {nc_output_dir}")
+
+    year = _parse_year_from_nc_name(nc_path.stem)
+    logging.info(f"Nexus-E year: {year}")
+
+    if year not in year_config:
+        logging.error(f"Year {year} not in year_config — skipping {nc_path.name}")
+        return
+
+    ds = xr.open_dataset(nc_path)
+    df_profiles, _ = generate_new_profiles_from_nc(ds, starting_id=1, year=year)
+    ds.close()
+
+    if df_profiles.empty:
+        logging.warning(f"No profiles generated for {nc_path.name}")
+        return
+
+    # Year pairs for gens: only the pair for this year
+    year_pairs = [year_pairs_map[year]] if year in year_pairs_map else []
+
+    df_gens, _ = generate_new_gens_rows(
+        df_profiles,
+        node_info_lookup,
+        template_values,
+        sorted(reusable_ids),
+        0,
+        year_config,
+        year_pairs,
     )
 
-    return node_dict
+    profiles_path = os.path.join(nc_output_dir, "profiles.csv")
+    gens_path     = os.path.join(nc_output_dir, "gens.csv")
 
-# --------------- MAIN ---------------
-def main(parent_dir, rcps, bios, pas):
+    df_profiles.drop(columns=["node", "P"], errors="ignore").to_csv(
+        profiles_path, index=False, chunksize=100_000
+    )
+    logging.info(f"Saved profiles: {profiles_path}")
+
+    if not df_gens.empty:
+        # Only keep columns that exist in cols_order
+        gens_cols = [c for c in cols_order if c in df_gens.columns]
+        df_gens[gens_cols].to_csv(gens_path, index=False)
+    logging.info(f"Saved gens:     {gens_path}")
 
 
-    # Load Nexus-e template once
-    logging.info("Loading Nexus-e template...")
-    
-    df_gens_template = pd.read_excel(NEXUSE_TEMPLATE_FILE, sheet_name="gens")
-    df_node_info_lookup = pd.read_excel(NEXUSE_TEMPLATE_FILE, sheet_name="node_info_lookup")
-    node_info_lookup = df_node_info_lookup.set_index('NodeId').to_dict(orient='index')
+# =============================================================================
+# Main
+# =============================================================================
 
+def main() -> None:
+    config_path = Path(__file__).parent / "modules_playlist" / "wind_node_nc_to_nexus_csv.toml"
+    config = _load_config(config_path)
 
-    template_values, year_config, cols_order_gens = extract_template_values(df_gens_template)
-    logging.info("Loaded Nexus-e template.")
+    # --- NC folder ---
+    nc_folder = config.get("node_nc", {}).get("nc_folder")
+    if not nc_folder:
+        raise ValueError("Missing node_nc.nc_folder in TOML config")
+    nc_files = sorted(Path(nc_folder).glob("node_dict_*.nc"))
+    if not nc_files:
+        raise ValueError(f"No node_dict_*.nc files found in: {nc_folder}")
+    logging.info(f"Found {len(nc_files)} NC files")
 
-    for rcp, bio, pa in product(rcps, bios, pas):
-        logging.info(f"Processing RCP: {rcp}, BIO: {bio}, PA: {pa}")
+    # --- Output directory ---
+    output_dir = config.get("output", {}).get("output_dir")
+    if not output_dir:
+        raise ValueError("Missing output.output_dir in TOML config")
+    os.makedirs(output_dir, exist_ok=True)
 
-        ##### DEFINE_PATHS #####
-        base_path = Path(parent_dir)
-        node_dict_path = base_path / "node_dicts" / rcp / f"bio_{bio}" / f"public{pa}" / "node_dict.pkl"
+    # --- Templates ---
+    templates_cfg = config.get("templates", {})
+    template_file_gens  = templates_cfg.get("template_file_gensTemplate")
+    template_file_nodes = templates_cfg.get("template_file_node_codes")
+    if not template_file_gens or not Path(template_file_gens).exists():
+        raise FileNotFoundError(f"gensTemplate not found: {template_file_gens}")
+    if not template_file_nodes or not Path(template_file_nodes).exists():
+        raise FileNotFoundError(f"node_codes not found: {template_file_nodes}")
 
-        nexuse_output_path = base_path / "nexuse_files" / rcp / f"bio_{bio}" / f"public{pa}"
-        profile_path = nexuse_output_path / "profiles.csv"
-        gens_path = nexuse_output_path / "gens.csv"
+    logging.info("Loading templates...")
+    df_gens_template = pd.read_csv(template_file_gens, delimiter=";")
+    df_node_codes    = pd.read_excel(template_file_nodes, sheet_name="Sheet1")
+    node_info_lookup = build_node_info_lookup(df_node_codes)
 
-        ###### Create output directory ######
-        nexuse_output_path.mkdir(parents=True, exist_ok=True)
-        logging.info(f"Created output directory: {nexuse_output_path}")
+    # --- Cost configuration ---
+    costs_cfg = config.get("costs", {})
+    cost_data_dir = Path(costs_cfg.get("data_dir", "cost_data"))
+    cost_scenario = costs_cfg.get("scenario", DEFAULT_COST_SCENARIO)
+    cost_tech     = costs_cfg.get("technology", DEFAULT_COST_TECHNOLOGY)
+    cost_size     = costs_cfg.get("size", DEFAULT_COST_SIZE)
+    ic_lookup     = costs_cfg.get("ic_lookup", cost_tech)
 
-        ###### LOAD NODE DICT ##########################
-        node_dict = get_node_dict(node_dict_path)
-        logging.info("Loaded node_dict")
+    # Collect all unique years from NC filenames
+    years = []
+    for nc_path in nc_files:
+        try:
+            years.append(_parse_year_from_nc_name(nc_path.stem))
+        except ValueError as e:
+            logging.warning(e)
+    years = sorted(set(years))
+    logging.info(f"Nexus-E years to process: {years}")
 
-        ###### ADD PROFILES ##########################
-        logging.info("Generating new profiles...")
-        df_new_profiles = generate_new_profiles(
-            node_dict,
-            skip_cf_bin5=False
-        )
-        df_new_profiles_save = df_new_profiles.drop(columns=['node', 'P'])
-        df_new_profiles_save = df_new_profiles_save.sort_values('Profile Number')
+    year_config = _build_year_config(
+        cost_data_dir,
+        technology=cost_tech,
+        scenario=cost_scenario,
+        size=cost_size,
+        years=tuple(years),
+        ic_lookup=ic_lookup,
+    )
 
-        ######## ADD GENS #####################################################
+    # --- End-year mapping ---
+    end_years_cfg = config.get("end_years", {})
+    year_pairs_list = _build_year_pairs(years, end_years_cfg)
+    year_pairs_map  = {start: (start, end) for start, end in year_pairs_list}
+    logging.info(f"Year ranges: {year_pairs_list}")
 
-        df_new_gens = generate_new_gens_rows(
-            df_new_profiles,
-            node_info_lookup,
-            template_values,
-            year_config
-        )
+    # --- Template values + column order ---
+    reusable_ids, _, template_values, year_config, cols_order = extract_template_values(
+        df_gens_template, year_config, years
+    )
 
-        ###### SAVE FILES #########################################################
-        df_new_profiles_save.to_csv(profile_path, index=False)
-        logging.info(f"Profiles saved to {profile_path}")
-        df_new_gens[cols_order_gens].to_csv(gens_path, index=False)
-        logging.info(f"Gens saved to {gens_path}")
+    # --- Process each NC file ---
+    for i, nc_path in enumerate(nc_files, 1):
+        logging.info(f"\n[{i}/{len(nc_files)}]")
+        try:
+            _process_single_nc(
+                nc_path,
+                output_dir,
+                node_info_lookup,
+                template_values,
+                reusable_ids,
+                year_config,
+                year_pairs_map,
+                cols_order,
+            )
+        except Exception as e:
+            logging.error(f"Error processing {nc_path.name}: {e}")
+            continue
+
+    logging.info(f"\nDone. Processed {len(nc_files)} NC files.")
+
 
 if __name__ == "__main__":
-    main(
-        parent_dir = "data/3_final_files/wind/wind_node_dict_incr_climate",
-        rcps=["rcp26"],
-        bios=["current", "target"],
-        pas=["00", "06"])
+    main()

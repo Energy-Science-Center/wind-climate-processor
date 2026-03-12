@@ -35,6 +35,7 @@ import xarray as xr
 import rioxarray as rxr
 import os
 import numpy as np
+from scipy.spatial import KDTree
 
 
 # start logging
@@ -48,6 +49,7 @@ logging.basicConfig(
 TURBINE_PLACEMENT_FOLDER = "data/1_inputs/turbine_placement"
 WIND_MASK_PATH = "data/1_inputs/wind-topo_turbine_mask/wind-topo_turbine_mask.tif"
 HISTORIC_CF_PATH = r"H:/repos/s2z_BIO2NexusE/data/1_input/wind/high-spatial/wind_power_enercon_e92_2350_98m/CH_OREES_mask_2016_1h_quarterPx_2016123118_2016123123_pow_wt_enercon_e92_2350_capacity_factor.tif"
+BIO_MASK_DIR = r"H:/repos/s2z_BIO2NexusE/data/3_final_files/wind/mask_biodiversity/final_mask_legal_lakes"
 MUN_TO_NODE_UPDATED_FILE = "data/1_inputs/nexuse/munis_nodes_names.pickle"
 TARGET_CRS = "EPSG:4326"  # WGS84 lat/lon
 CLIMATE_WIND_DIR = "data/1_inputs/climate_wind/capacity_factor_1h_250m"  # adjust to your folder
@@ -170,6 +172,221 @@ def align_climate_to_mask_grid(ds, var_name="E-92_2350"):
     return da_shifted.to_dataset(name=var_name)
 
 
+def load_biodiv_mask(bio_mask_dir=BIO_MASK_DIR):
+    """Load first available biodiversity mask TIF from directory, if any."""
+    if bio_mask_dir is None:
+        return None
+    try:
+        from pathlib import Path
+        dir_path = Path(bio_mask_dir)
+        if dir_path.is_file():
+            return rxr.open_rasterio(dir_path, masked=True).squeeze()
+        for tif in dir_path.glob("*.tif"):
+            return rxr.open_rasterio(tif, masked=True).squeeze()
+    except Exception as e:
+        logging.warning(f"Could not load biodiversity mask: {e}")
+    return None
+
+
+def refine_turbine_placement_by_cf_mismatch(
+    gdf,
+    turbine_dict,
+    cf_threshold=0.05,
+    search_radius_m=1000,
+    bio_mask_dir=BIO_MASK_DIR,
+):
+    """
+    Refine turbine placement using KDTree. For turbines where |cf_ann - historic_cf_mean| > cf_threshold,
+    search nearby cells (within search_radius_m) for a better CF match, respecting biodiversity mask if provided.
+    Returns refined GeoDataFrame and mismatch report DataFrame.
+    """
+    import pandas as pd
+    import geopandas as gpd
+    from math import radians, cos, sin, asin, sqrt
+
+    # Ensure orig coords exist in turbine_dict entries (fallback to grid coords)
+    for tid in gdf.index:
+        if tid in turbine_dict:
+            td = turbine_dict[tid]
+            td.setdefault("orig_lon", td.get("grid_lon", float(gdf.loc[tid].geometry.x)))
+            td.setdefault("orig_lat", td.get("grid_lat", float(gdf.loc[tid].geometry.y)))
+
+    # Build KDTree from original turbine locations
+    points_all = np.array([[turbine_dict[tid]["orig_lon"], turbine_dict[tid]["orig_lat"]] for tid in gdf.index if tid in turbine_dict])
+    tree = KDTree(points_all)
+
+    # Load biodiversity mask (optional)
+    bio_mask = load_biodiv_mask(bio_mask_dir)
+    if bio_mask is not None and bio_mask.rio.crs is None:
+        bio_mask = bio_mask.rio.write_crs(TARGET_CRS, inplace=False)
+
+    records_refined = []
+    records_mismatch = []
+
+    # radius in degrees (rough)
+    radius_deg = search_radius_m / 111000.0
+
+    for idx, tid in enumerate(gdf.index):
+        data = turbine_dict.get(tid)
+        if not data:
+            continue
+
+        cf_ann_dict = data.get("cf_ann", {})
+        cf_ann = cf_ann_dict.get(2050, None)
+        if cf_ann is None and len(cf_ann_dict) > 0:
+            cf_ann = list(cf_ann_dict.values())[0]
+        cf_hist = data.get("historic_cf_mean", np.nan)
+
+        orig_lon = data.get("orig_lon", float(gdf.loc[tid].geometry.x))
+        orig_lat = data.get("orig_lat", float(gdf.loc[tid].geometry.y))
+
+        if cf_ann is None or np.isnan(cf_ann) or np.isnan(cf_hist):
+            records_refined.append({
+                "tid": tid,
+                "status": "missing_cf",
+                "original_lat": orig_lat,
+                "original_lon": orig_lon,
+                "new_lat": orig_lat,
+                "new_lon": orig_lon,
+                "cf_ann": cf_ann,
+                "cf_hist": cf_hist,
+                "dist_m": 0,
+            })
+            continue
+
+        mismatch = abs(cf_ann - cf_hist)
+        if mismatch <= cf_threshold:
+            records_refined.append({
+                "tid": tid,
+                "status": "ok",
+                "original_lat": orig_lat,
+                "original_lon": orig_lon,
+                "new_lat": orig_lat,
+                "new_lon": orig_lon,
+                "cf_ann": cf_ann,
+                "cf_hist": cf_hist,
+                "dist_m": 0,
+            })
+            continue
+
+        records_mismatch.append({
+            "tid": tid,
+            "cf_ann": cf_ann,
+            "cf_hist": cf_hist,
+            "mismatch": mismatch,
+        })
+
+        # KDTree search
+        neighbor_indices = tree.query_ball_point([orig_lon, orig_lat], r=radius_deg)
+        neighbor_indices = [i for i in neighbor_indices if i != idx]
+
+        if not neighbor_indices:
+            records_refined.append({
+                "tid": tid,
+                "status": "no_nearby",
+                "original_lat": orig_lat,
+                "original_lon": orig_lon,
+                "new_lat": orig_lat,
+                "new_lon": orig_lon,
+                "cf_ann": cf_ann,
+                "cf_hist": cf_hist,
+                "dist_m": 0,
+            })
+            continue
+
+        best_idx = None
+        best_cf = cf_ann
+        best_mismatch = mismatch
+
+        for n_idx in neighbor_indices:
+            n_tid = gdf.index[n_idx]
+            n_data = turbine_dict.get(n_tid)
+            if not n_data:
+                continue
+
+            n_cf_ann_dict = n_data.get("cf_ann", {})
+            n_cf = n_cf_ann_dict.get(2050, None)
+            if n_cf is None and len(n_cf_ann_dict) > 0:
+                n_cf = list(n_cf_ann_dict.values())[0]
+            if n_cf is None or np.isnan(n_cf):
+                continue
+
+            # biodiversity mask check
+            if bio_mask is not None:
+                try:
+                    bio_val = bio_mask.sel(
+                        x=n_data.get("orig_lon", 0),
+                        y=n_data.get("orig_lat", 0),
+                        method="nearest",
+                    ).values.item()
+                    if bio_val != 1:
+                        continue
+                except Exception:
+                    pass
+
+            n_mismatch = abs(n_cf - cf_hist)
+            if n_mismatch < best_mismatch:
+                best_mismatch = n_mismatch
+                best_idx = n_idx
+                best_cf = n_cf
+
+        if best_idx is not None:
+            best_tid = gdf.index[best_idx]
+            best_data = turbine_dict[best_tid]
+            best_lat = best_data.get("orig_lat", best_data.get("grid_lat", float(gdf.iloc[best_idx].geometry.y)))
+            best_lon = best_data.get("orig_lon", best_data.get("grid_lon", float(gdf.iloc[best_idx].geometry.x)))
+
+            # haversine distance
+            lon1, lat1, lon2, lat2 = map(radians, [orig_lon, orig_lat, best_lon, best_lat])
+            dlon = lon2 - lon1
+            dlat = lat2 - lat1
+            a = sin(dlat/2)**2 + cos(lat1) * cos(lat2) * sin(dlon/2)**2
+            c = 2 * asin(sqrt(a))
+            moved_dist = 6371000 * c
+
+            records_refined.append({
+                "tid": tid,
+                "status": "refined",
+                "original_lat": orig_lat,
+                "original_lon": orig_lon,
+                "new_lat": best_lat,
+                "new_lon": best_lon,
+                "cf_ann": best_cf,
+                "cf_hist": cf_hist,
+                "dist_m": moved_dist,
+            })
+        else:
+            records_refined.append({
+                "tid": tid,
+                "status": "no_better_nearby",
+                "original_lat": orig_lat,
+                "original_lon": orig_lon,
+                "new_lat": orig_lat,
+                "new_lon": orig_lon,
+                "cf_ann": cf_ann,
+                "cf_hist": cf_hist,
+                "dist_m": 0,
+            })
+
+    df_refined = pd.DataFrame.from_records(records_refined)
+    gdf_refined = gpd.GeoDataFrame(
+        df_refined,
+        geometry=gpd.points_from_xy(df_refined["new_lon"], df_refined["new_lat"]),
+        crs=TARGET_CRS,
+    )
+
+    df_mismatch = pd.DataFrame.from_records(records_mismatch)
+
+    n_refined = (df_refined["status"] == "refined").sum()
+    n_flagged = len(df_mismatch)
+    logging.info(
+        f"CF refinement: {n_flagged} turbines flagged (mismatch > {cf_threshold}), "
+        f"{n_refined} refined (bio mask applied: {bio_mask is not None})."
+    )
+
+    return gdf_refined, df_mismatch
+
+
 def build_turbine_dict_light(
     gdf,
     ds,
@@ -284,6 +501,8 @@ def build_turbine_dict_light(
             "node_name": row["node_name"],
             "P": float(row["P"]),
             "public_acceptance": float(row["public_acceptance"]),
+            "orig_lat": float(row.geometry.y),
+            "orig_lon": float(row.geometry.x),
             "grid_lat": float(grid_lats[i]),
             "grid_lon": float(grid_lons[i]),
             "cf_ann": {year_int: cf_val},   # unchanged format
@@ -462,8 +681,8 @@ def filter_turbine_dict_public_acceptance(turbine_dict, threshold):
 
 
 
-def main(mode, rcp_scenario, test_mode=False, public_acceptance_threshold=None):
-    logging.info(f"Running simulation with: \n mode={mode}, \n rcp_scenario={rcp_scenario}, \n test_mode={test_mode}, \n public_acceptance_threshold={public_acceptance_threshold}")
+def main(mode, rcp_scenario, test_mode=False, public_acceptance_threshold=None, refine_turbines=False):
+    logging.info(f"Running simulation with: \n mode={mode}, \n rcp_scenario={rcp_scenario}, \n test_mode={test_mode}, \n public_acceptance_threshold={public_acceptance_threshold}, \n refine_turbines={refine_turbines}")
     #bio_scenarios = ['current', 'target']
     bio_scenarios = ['current']  # for testing
     for bio_scenario in bio_scenarios:
@@ -503,6 +722,47 @@ def main(mode, rcp_scenario, test_mode=False, public_acceptance_threshold=None):
                 logging.error(f"Turbine dict not found at {TURBINE_DICT_PATH}")
                 continue
             logging.info("Loaded turbine_dict from disk")
+
+            # optionally refine turbine placement by CF mismatch and biodiversity mask
+            if refine_turbines:
+                # build gdf from original coords stored in turbine_dict
+                df_td = pd.DataFrame.from_dict(turbine_dict, orient="index")
+                # ensure orig_lon/lat exist (older pickles may not have them)
+                if "orig_lon" not in df_td.columns:
+                    df_td["orig_lon"] = df_td.get("grid_lon", np.nan)
+                if "orig_lat" not in df_td.columns:
+                    df_td["orig_lat"] = df_td.get("grid_lat", np.nan)
+
+                gdf_td = gpd.GeoDataFrame(
+                    df_td,
+                    geometry=gpd.points_from_xy(df_td["orig_lon"], df_td["orig_lat"]),
+                    crs=TARGET_CRS,
+                )
+                gdf_refined, mismatch_report = refine_turbine_placement_by_cf_mismatch(
+                    gdf_td,
+                    turbine_dict,
+                    cf_threshold=0.05,
+                    search_radius_m=1000,
+                    bio_mask_dir=BIO_MASK_DIR,
+                )
+                # update turbine_dict with refined coords
+                for _, row_ref in gdf_refined.iterrows():
+                    tid = row_ref["tid"] if "tid" in row_ref else row_ref.name
+                    if tid in turbine_dict:
+                        turbine_dict[tid]["grid_lat"] = float(row_ref["new_lat"])
+                        turbine_dict[tid]["grid_lon"] = float(row_ref["new_lon"])
+                        turbine_dict[tid]["refined_status"] = row_ref["status"]
+                        turbine_dict[tid]["refined_dist_m"] = float(row_ref["dist_m"])
+                # save reports
+                gdf_refined.to_file(
+                    "data/2_intermediate_files/check_turbine_placement/gdf_turbine_refined.geojson",
+                    driver="GeoJSON",
+                )
+                mismatch_report.to_csv(
+                    "data/2_intermediate_files/check_turbine_placement/mismatch_report.csv",
+                    index=False,
+                )
+                logging.info("Refinement applied and saved.")
 
             if public_acceptance_threshold:
                 turbine_dict = filter_turbine_dict_public_acceptance(turbine_dict, public_acceptance_threshold)
@@ -579,5 +839,6 @@ if __name__ == "__main__":
         mode='create_node_dict',  # 'create_turbine_dict' or 'create_node_dict'
         rcp_scenario="rcp26", # rcp26 or rcp85
         test_mode = False, 
-        public_acceptance_threshold = 00
+        public_acceptance_threshold = 00,
+        refine_turbines=True,
     )

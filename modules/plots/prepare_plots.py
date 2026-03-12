@@ -171,67 +171,57 @@ def prepare_and_plot_coarse_wind_speed(rcp):
     logging.info(f"Cropped coarse wind speed data.")
 
     wind_var = list(ds_crop.data_vars)[0]  # auto-detect variable name
-
-    # 4) collect annual data for boxplot and percentiles
-    data_per_year = []
-    percentiles = [0.05, 0.25, 0.5, 0.75, 0.95]
-    percentile_data = []
+    annual_rows = []
     annual_means_list = []
-    
+
     for y in years:
-        # Get data for this year
-        ds_year = ds_crop[wind_var].sel(time=str(y))
-        vals = ds_year.values.flatten()
-        vals = vals[~pd.isna(vals)]
-        data_per_year.append(vals)
-        
-        # Calculate percentiles
-        q_vals = np.percentile(vals, [p*100 for p in percentiles])
-        for p, q in zip(percentiles, q_vals):
-            percentile_data.append({
-                'dataset': 'coarse_3h_11km',
-                'year': y,
-                'percentile': int(p*100),
-                'value': q
-            })
-        
-        # Calculate spatial annual mean
-        annual_mean = ds_year.mean(dim='time').values
-        annual_means_list.append(annual_mean)
-        
-        logging.info(f"Year {y}: mean={vals.mean():.2f}, std={vals.std():.2f}")
+        ds_year = ds_sel[wind_var].sel(time=str(y))
 
-    # 5) Save percentile data to CSV
-    df_percentiles = pd.DataFrame(percentile_data)
-    csv_file = f"{OUT_DIR}/coarse_wind_speed_percentiles_{rcp}.csv"
-    df_percentiles.to_csv(csv_file, index=False)
-    logging.info(f"Saved percentile data to {csv_file}")
+       # 1) reduce time first (small result)
+        annual_mean_map = ds_year.mean(dim="time", skipna=True)   # (lat, lon)
+        annual_min_map  = ds_year.min(dim="time", skipna=True)
+        annual_max_map  = ds_year.max(dim="time", skipna=True)
 
-    # 6) Save annual means as TIF file
-    # Stack annual means and create DataArray
-    annual_means_array = np.stack(annual_means_list, axis=0)
-    annual_da = xr.DataArray(
-        annual_means_array,
-        coords={
-            'year': years,
-            'lat': ds_crop['lat'].values,
-            'lon': ds_crop['lon'].values
-        },
-        dims=['year', 'lat', 'lon'],
-        name='annual_wind_speed'
-    )
-    
-    # Ensure rioxarray sees spatial dims as x/y for safe GeoTIFF export
-    annual_da = annual_da.rename({'lat': 'y', 'lon': 'x'})
-    crs = ds_crop.rio.crs if ds_crop.rio.crs is not None else TARGET_CRS
+        # 2) then reduce space (tiny scalars)
+        mean_all = annual_mean_map.mean(dim=("lat", "lon"), skipna=True)
+        min_all  = annual_min_map.min(dim=("lat", "lon"), skipna=True)
+        max_all  = annual_max_map.max(dim=("lat", "lon"), skipna=True)
+
+
+        annual_rows.append({
+            "year": y,
+            "mean": float(mean_all),
+            "min":  float(min_all),
+            "max":  float(max_all),
+        })
+
+        annual_means_list.append(annual_mean_map)
+
+        logging.info(
+            f"Year {y}: mean={mean_all.values:.2f}, "
+            f"min={min_all.values:.2f}, max={max_all.values:.2f}"
+        )
+
+    # ---- CSV with annual overview ----
+    df_annual = pd.DataFrame(annual_rows)
+    csv_file = f"{OUT_DIR}/historical_wind_speed_annual_summary.csv"
+    df_annual.to_csv(csv_file, index=False)
+    logging.info(f"Saved annual summary CSV to {csv_file}")
+
+    # ---- GeoTIFF with annual spatial means ----
+    annual_da = xr.concat(annual_means_list, dim="year")
+    annual_da = annual_da.assign_coords(year=years)
+    annual_da.name = "annual_wind_speed"
+
+    annual_da = annual_da.rename({"lat": "y", "lon": "x"})
+    annual_da = annual_da.rio.set_spatial_dims(x_dim="x", y_dim="y")
+    crs = ds_sel.rio.crs if ds_sel.rio.crs is not None else TARGET_CRS
     annual_da = annual_da.rio.write_crs(crs)
-    annual_da = annual_da.rio.set_spatial_dims(x_dim='x', y_dim='y')
-    
-    # Save to TIF (one file per year since TIFF has limitations with 3D data)
-    for idx, year in enumerate(years):
-        tif_file = f"{OUT_DIR}/coarse_wind_speed_annual_mean_{rcp}_{year}.tif"
-        annual_da.isel(year=idx).rio.to_raster(tif_file)
-        logging.info(f"Saved annual mean TIF for year {year} to {tif_file}")
+
+    for y in years:
+        tif_file = f"{OUT_DIR}/historical_wind_speed_annual_mean_{y}.tif"
+        annual_da.sel(year=y).rio.to_raster(tif_file)
+        logging.info(f"Saved annual mean TIF for year {y} to {tif_file}")
     
 
 def prepare_and_plot_fine_capacity_factor(rcp):

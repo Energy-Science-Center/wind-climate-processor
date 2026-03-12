@@ -186,6 +186,84 @@ def prepare_and_plot_coarse_wind_speed(rcp):
     logging.info("END prepare_and_plot_coarse_wind_speed")
 
 
+def compute_spatiotemporal_std_and_export(
+    rcp,
+    out_csv=None,
+    mask_path=FILE_PATH_WIND_ZONES_CURRENT,
+):
+    """
+    Memory-safe spatiotemporal std:
+    - NO 3D resampling
+    - mathematically exact
+    """
+
+    Path(OUT_DIR).mkdir(parents=True, exist_ok=True)
+
+    if out_csv is None:
+        out_csv = Path(
+            OUT_DIR, f"coarse_wind_speed_spatiotemporal_std_{rcp}.csv"
+        )
+
+    ds = load_coarse_wind_speed_data(rcp).chunk({
+        "time": 720,
+        "lat": 100,
+        "lon": 100,
+    })
+
+    years = list(YEAR_MAP[rcp].keys())
+    if 2016 not in years:
+        years = [2016] + years
+
+    wind_var = list(ds.data_vars)[0]
+
+    # --- load mask ONCE ---
+    mask = rxr.open_rasterio(mask_path).squeeze(drop=True)
+    mask = mask.rename({"y": "lat", "x": "lon"})
+    valid_mask = (~mask.isnull()) & (mask > -900) & (mask != 0)
+
+    rows = []
+
+    for y in years:
+        da = ds[wind_var].sel(time=str(y))
+
+        # apply mask on COARSE grid only
+        mask_coarse = mask.interp(
+            lat=da["lat"],
+            lon=da["lon"],
+            method="nearest",
+        )
+
+        da_masked = da.where(
+            (~mask_coarse.isnull()) &
+            (mask_coarse > -900) &
+            (mask_coarse != 0)
+        )
+
+        # ---- SAFE TWO-PASS STD ----
+        mean = da_masked.mean(
+            dim=("time", "lat", "lon"),
+            skipna=True,
+        )
+
+        mean_sq = (da_masked ** 2).mean(
+            dim=("time", "lat", "lon"),
+            skipna=True,
+        )
+
+        mean, mean_sq = compute(mean, mean_sq)
+
+        std_val = np.sqrt(mean_sq.item() - mean.item() ** 2)
+
+        rows.append({
+            "year": y,
+            "std": float(std_val),
+        })
+
+    df = pd.DataFrame(rows)
+    df.to_csv(out_csv, index=False)
+
+    return df
+
 
 
 # run for both RCPs
@@ -194,7 +272,8 @@ if __name__ == "__main__":
     client = Client(processes=False, threads_per_worker=16, memory_limit="200GB")
     print(client)
     for rcp in RCPS:
-        prepare_and_plot_coarse_wind_speed(rcp)
+        #prepare_and_plot_coarse_wind_speed(rcp)
+        compute_spatiotemporal_std_and_export(rcp)
 
 
 

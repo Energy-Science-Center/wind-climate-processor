@@ -10,6 +10,8 @@ import numpy as np
 from dask.distributed import Client
 import numpy as np
 import multiprocessing as mp
+from dask import compute
+
 
 # Set up logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -56,9 +58,14 @@ def prepare_and_plot_historical_wind_speed():
         annual_min_map  = ds_year.min(dim="time", skipna=True)
         annual_max_map  = ds_year.max(dim="time", skipna=True)
         logging.info(f"annual_mean_map: {annual_mean_map}")
-        annual_mean = annual_mean_map.compute()
-        annual_min = annual_min_map.compute()
-        annual_max = annual_max_map.compute()
+        # annual_mean = annual_mean_map.compute()
+        # annual_min = annual_min_map.compute()
+        # annual_max = annual_max_map.compute()
+        annual_mean, annual_min, annual_max = compute(
+            annual_mean_map,
+            annual_min_map,
+            annual_max_map,
+        )
         logging.info(f"computed annual mean/min/max maps: {annual_mean}")
 
         mean_all_map = annual_mean.mean(dim=("lat", "lon"), skipna=True)
@@ -67,6 +74,8 @@ def prepare_and_plot_historical_wind_speed():
 
 
         logging.info(f"mean all_map: {mean_all_map}")
+
+
         mean_all = mean_all_map.compute().item()
         min_all = min_all_map.compute().item()
         max_all = max_all_map.compute().item()
@@ -106,12 +115,83 @@ def prepare_and_plot_historical_wind_speed():
         annual_da.sel(year=y).rio.to_raster(tif_file)
         logging.info(f"Saved annual mean TIF for year {y} to {tif_file}")
 
+def compute_historical_spatiotemporal_std_safe(
+    years,
+    out_csv=None,
+):
+    """
+    Memory-safe spatiotemporal std for historical data.
+    Computes std over (time, lat, lon) per year and writes CSV.
+    """
+
+    if out_csv is None:
+        out_csv = Path(
+            OUT_DIR, "historical_wind_speed_spatiotemporal_std.csv"
+        )
+
+    ds = xr.open_dataset(FILE_PATH_HISTORICAL_WIND_SPEED).chunk({
+        "time": 720,
+        "lat": 100,
+        "lon": 100,
+    })
+
+    da = ds["historical_wind_speed"]
+
+    # --- load mask once ---
+    mask = rxr.open_rasterio(FILE_PATH_WIND_ZONES_CURRENT).squeeze(drop=True)
+    mask = mask.rename({"y": "lat", "x": "lon"})
+
+    rows = []
+
+    for y in years:
+        da_year = da.sel(time=str(y))
+
+        # interpolate mask to data grid
+        mask_coarse = mask.interp(
+            lat=da_year["lat"],
+            lon=da_year["lon"],
+            method="nearest",
+        )
+
+        valid_mask = (
+            (~mask_coarse.isnull()) &
+            (mask_coarse > -900) &
+            (mask_coarse != 0)
+        )
+
+        da_masked = da_year.where(valid_mask)
+
+        # ---- SAFE TWO-PASS STD ----
+        mean = da_masked.mean(
+            dim=("time", "lat", "lon"),
+            skipna=True,
+        )
+
+        mean_sq = (da_masked ** 2).mean(
+            dim=("time", "lat", "lon"),
+            skipna=True,
+        )
+
+        mean, mean_sq = compute(mean, mean_sq)
+
+        std_val = np.sqrt(mean_sq.item() - mean.item() ** 2)
+
+        rows.append({
+            "year": y,
+            "std": float(std_val),
+        })
+
+    df = pd.DataFrame(rows)
+    df.to_csv(out_csv, index=False)
+
+    return df
 
 
 if __name__ == "__main__":
     mp.freeze_support()
     client = Client(processes=False, threads_per_worker=16)
     print(client)
-    prepare_and_plot_historical_wind_speed()
+    # prepare_and_plot_historical_wind_speed()
+    compute_historical_spatiotemporal_std_safe([2016])
 
 
