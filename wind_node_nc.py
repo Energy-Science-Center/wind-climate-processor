@@ -37,7 +37,6 @@ Configuration: modules_playlist/wind_node_nc.toml
 
 import os
 import logging
-import pickle
 import numpy as np
 import pandas as pd
 import geopandas as gpd
@@ -94,14 +93,14 @@ logging.basicConfig(
 
 class NodeDictClimate:
     """
-    Create node-level wind energy NetCDF from climate zarr CF time series.
+    Create wind energy NetCDF from climate zarr CF time series.
 
     For each RCP scenario and turbine placement GeoJSON:
     - Each turbine is assigned to its nearest zarr grid cell.
     - Turbines are binned by annual mean CF.
-    - For each Nexus-E year, 8760h hourly profiles are extracted and
-      aggregated to node level by CF bin.
-    - Output is saved as NetCDF in the same format as s2z_BIO2NexusE wind_node_nc.
+    - For each year in YEAR_MAP, 8760h hourly profiles are extracted and
+      averaged per CF bin across all turbines.
+    - Output is saved as NetCDF with dims (time, bin).
 
     Example:
         >>> processor = NodeDictClimate()
@@ -125,7 +124,6 @@ class NodeDictClimate:
 
         self.turbine_capacity_mw = self.config["processing"].get("turbine_capacity_MW", 2.35)
 
-        self.mun_to_node: Optional[Dict] = None
         self.turbine_placements: Optional[gpd.GeoDataFrame] = None
 
         logging.info("Initialized NodeDictClimate processor")
@@ -135,8 +133,6 @@ class NodeDictClimate:
     def process(self) -> None:
         """Run the complete pipeline for all configured RCP scenarios."""
         rcp_scenarios = self.config.get("rcps", {}).get("scenarios", ["rcp26"])
-
-        self._load_mun_to_node_mapping()
 
         for rcp in rcp_scenarios:
             logging.info("=" * 70)
@@ -156,12 +152,15 @@ class NodeDictClimate:
         # 1. Load zarr, crop, align
         da = self._load_zarr_aligned(rcp)
 
-        # 2. Annual mean CF (for bin assignment)
-        logging.info("Computing annual mean CF across all years...")
-        da_mean = da.mean("time").compute()
-        logging.info("Done.")
+        # 2. Load pre-computed shifted mean CF TIF (produced by wind_turbine_placement.py)
+        cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
+        mean_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}_shifted.tif")
+        logging.info(f"Loading mean CF TIF: {mean_tif}")
+        da_mean_tif = rxr.open_rasterio(mean_tif, masked=True).squeeze("band", drop=True)
+        # Rename x/y → lon/lat to match zarr convention used in KDTree below
+        da_mean = da_mean_tif.rename({"x": "lon", "y": "lat"})
 
-        # 3. Build KDTree from flattened zarr grid
+        # 3. Build KDTree from flattened mean TIF grid
         zarr_lats = da_mean["lat"].values
         zarr_lons = da_mean["lon"].values
         lon_grid, lat_grid = np.meshgrid(zarr_lons, zarr_lats)
@@ -172,10 +171,12 @@ class NodeDictClimate:
         logging.info(f"KDTree built from {len(flat_lats)} zarr grid cells")
 
         # 4. Discover placement GeoJSON files
-        folder_placement = Path(self.config["paths"]["folder_placement"])
-        geojson_files = sorted(folder_placement.glob(f"*{rcp}*.geojson"))
-        if not geojson_files:
-            geojson_files = sorted(folder_placement.glob("*.geojson"))
+        # Placements are saved in a per-RCP subfolder by wind_turbine_placement.py
+        folder_placement = Path(self.config["paths"]["folder_placement"]) / rcp
+        if not folder_placement.exists():
+            logging.warning(f"Placement folder not found: {folder_placement}")
+            return
+        geojson_files = sorted(folder_placement.glob("*.geojson"))
         if not geojson_files:
             logging.warning(f"No GeoJSON files found in {folder_placement}")
             return
@@ -207,10 +208,10 @@ class NodeDictClimate:
                     da, zarr_year, cell_indices, flat_lats, flat_lons
                 )
 
-                node_dict = self._aggregate_to_node_level(turbine_records, cf_bins)
+                cf_bin_dict = self._aggregate_by_cf_bin(turbine_records, cf_bins)
 
                 output_name = f"{placement_name}_{rcp}_{nexus_year}"
-                self._save_node_dict_netcdf(node_dict, output_name)
+                self._save_node_dict_netcdf(cf_bin_dict, output_name)
                 self._save_validation_report(output_name, mean_cf, cf_bins)
 
             logging.info(f"Completed: {placement_name}")
@@ -238,46 +239,41 @@ class NodeDictClimate:
             da = da.sel(lat=slice(lat_min, lat_max), lon=slice(lon_min, lon_max))
         logging.info(f"Shape after CH crop: {da.shape}")
 
-        # Coordinate shift
-        historic_cf_tif = paths.get("historic_cf_tif", "")
-        if historic_cf_tif and Path(historic_cf_tif).exists():
-            da = self._apply_coord_shift(da, historic_cf_tif)
-        else:
-            logging.warning("historic_cf_tif not found — skipping coordinate shift")
+        # Pixel shift (same dx/dy as used in wind_turbine_placement to produce the placements)
+        dx = self.config["processing"].get("cf_pixel_shift_dx", 0)
+        dy = self.config["processing"].get("cf_pixel_shift_dy", 0)
+        if dx != 0 or dy != 0:
+            da = self._apply_pixel_shift(da, dx_px=dx, dy_px=dy)
 
         return da
 
     def _get_windtopo_bounds(self) -> Tuple[float, float, float, float]:
-        """Read coordinate metadata from WindTopo NC to derive CH bounding box."""
-        path = self.config["paths"]["wind_topo_nc"]
-        ds = xr.open_dataset(path, chunks=None)
-        lat_name = "lat" if "lat" in ds.coords else "y"
-        lon_name = "lon" if "lon" in ds.coords else "x"
-        lat_vals = ds[lat_name].values
-        lon_vals = ds[lon_name].values
-        ds.close()
+        """Read WindTopo mask TIF bounds to derive the Switzerland bounding box."""
+        path = self.config["paths"]["wind_topo_mask"]
+        da = rxr.open_rasterio(path, masked=True)
+        if da.rio.crs is None:
+            da = da.rio.write_crs("EPSG:4326")
+        elif da.rio.crs.to_epsg() != 4326:
+            da = da.rio.reproject("EPSG:4326")
+        left, bottom, right, top = da.rio.bounds()
         buf = 0.1
-        return (
-            float(np.nanmin(lat_vals)) - buf,
-            float(np.nanmax(lat_vals)) + buf,
-            float(np.nanmin(lon_vals)) - buf,
-            float(np.nanmax(lon_vals)) + buf,
-        )
+        return (bottom - buf, top + buf, left - buf, right + buf)
 
     @staticmethod
-    def _apply_coord_shift(da: xr.DataArray, historic_cf_tif_path: str) -> xr.DataArray:
-        """Shift zarr coordinates to align with the historic CF TIF pixel grid."""
-        da_ref = rxr.open_rasterio(historic_cf_tif_path, masked=True).squeeze()
-        da_ref = da_ref.rio.write_crs("EPSG:4326", inplace=False)
-        tf = da_ref.rio.transform()
-        resx, resy = tf.a, tf.e
-        ul_lon_ref = tf.c + resx / 2.0
-        ul_lat_ref = tf.f + resy / 2.0
-        lon0 = float(da["lon"].values[0])
-        lat0 = float(da["lat"].values[0])
-        dlon = ul_lon_ref - lon0
-        dlat = ul_lat_ref - lat0
-        logging.info(f"Coord shift: Δlon={dlon:.8f}  Δlat={dlat:.8f}")
+    def _apply_pixel_shift(da: xr.DataArray, dx_px: int, dy_px: int) -> xr.DataArray:
+        """
+        Shift zarr lat/lon coordinates by *dx_px* / *dy_px* pixels.
+        Must match the shift applied in wind_turbine_placement.py so that the
+        KDTree lookup finds the same cells the turbines were placed on.
+        """
+        res_lon = float(da["lon"].values[1] - da["lon"].values[0])
+        res_lat = float(da["lat"].values[1] - da["lat"].values[0])
+        dlon = dx_px * res_lon
+        dlat = dy_px * abs(res_lat)
+        logging.info(
+            f"Pixel shift: {dx_px:+d}px lon, {dy_px:+d}px lat  "
+            f"→  Δlon={dlon:+.6f}°, Δlat={dlat:+.6f}°"
+        )
         return da.assign_coords(
             lon=("lon", da["lon"].values + dlon),
             lat=("lat", da["lat"].values + dlat),
@@ -291,13 +287,6 @@ class NodeDictClimate:
         logging.info(
             f"Loaded {len(self.turbine_placements)} turbines from {Path(geojson_path).name}"
         )
-
-    def _load_mun_to_node_mapping(self) -> None:
-        """Load municipality → node mapping pickle."""
-        node_file = self.config["paths"]["node_mapping_file"]
-        with open(node_file, "rb") as f:
-            self.mun_to_node = pickle.load(f)
-        logging.info(f"Loaded municipality→node mapping for {len(self.mun_to_node)} municipalities")
 
     # =========================================================================
     # Zarr cell assignment
@@ -364,24 +353,26 @@ class NodeDictClimate:
         once, then distributed to all turbines sharing that cell.
 
         Returns:
-            List of dicts with keys: turbine_id, municipality, node, profile
+            List of dicts with keys: turbine_id, profile
         """
         # Select year slice
         da_year = da.sel(time=slice(f"{zarr_year}-01-01", f"{zarr_year}-12-31"))
         if da_year.time.size == 0:
             raise ValueError(f"Year {zarr_year} not found in zarr dataset")
 
-        # Deduplicate cells
+        # Deduplicate cells — convert flat KDTree indices to (row, col) directly
+        # avoiding coordinate-space lookup (isel is faster than sel+nearest for exact grids)
+        n_lons = len(da_year["lon"])
         unique_cells, inverse = np.unique(cell_indices, return_inverse=True)
-        unique_lats = flat_lats[unique_cells]
-        unique_lons = flat_lons[unique_cells]
+        unique_rows = unique_cells // n_lons
+        unique_cols = unique_cells %  n_lons
         n_unique = len(unique_cells)
 
-        lats_da = xr.DataArray(unique_lats, dims=("cell",), coords={"cell": np.arange(n_unique)})
-        lons_da = xr.DataArray(unique_lons, dims=("cell",), coords={"cell": np.arange(n_unique)})
+        row_da = xr.DataArray(unique_rows, dims=("cell",), coords={"cell": np.arange(n_unique)})
+        col_da = xr.DataArray(unique_cols, dims=("cell",), coords={"cell": np.arange(n_unique)})
 
-        # dims: (time, cell) — compute triggers dask
-        da_cells = da_year.sel(lat=lats_da, lon=lons_da, method="nearest").compute()
+        # dims: (time, cell) — compute triggers dask; reads only turbine cells from zarr
+        da_cells = da_year.isel(lat=row_da, lon=col_da).compute()
 
         # Strip Feb 29 (leap year) to get exactly 8760h
         if da_cells.time.size == 8784:
@@ -400,113 +391,92 @@ class NodeDictClimate:
         # Build per-turbine records
         records = []
         for i, row in enumerate(self.turbine_placements.itertuples(index=True)):
-            municipality = getattr(row, "municipality", None)
-            node = self.mun_to_node.get(municipality) if municipality else None
             profile = profiles_matrix[inverse[i]].astype(float)  # (8760,)
-            records.append(
-                {
-                    "turbine_id": row.Index,
-                    "municipality": municipality,
-                    "node": node,
-                    "profile": profile,
-                }
-            )
+            records.append({"turbine_id": row.Index, "profile": profile})
 
         logging.info(f"Extracted {len(records)} turbine profiles for zarr year {zarr_year}")
         return records
 
     # =========================================================================
-    # Node-level aggregation
+    # CF-bin aggregation
     # =========================================================================
 
-    def _aggregate_to_node_level(
+    def _aggregate_by_cf_bin(
         self,
         turbine_records: List[Dict],
         cf_bins: pd.Categorical,
     ) -> Dict:
         """
-        Group turbines by (node, cf_bin) and compute capacity-weighted mean
-        hourly profile plus summary statistics.
+        Group turbines by cf_bin and compute mean hourly profile + summary stats.
 
         Returns:
-            node_dict: {node: {cf_bin: {N, P, CF_mean, E_ann, hourly_profile}}}
+            {cf_bin: {N, P, CF_mean, E_ann, hourly_profile}}
         """
-        grouped: Dict[str, Dict[str, List[np.ndarray]]] = defaultdict(
-            lambda: defaultdict(list)
-        )
+        grouped: Dict[str, List[np.ndarray]] = defaultdict(list)
 
         for i, record in enumerate(turbine_records):
-            node = record["node"]
-            if node is None:
-                continue
             cf_bin = cf_bins.iloc[i]
             if pd.isna(cf_bin):
                 continue
-            grouped[node][str(cf_bin)].append(record["profile"])
+            grouped[str(cf_bin)].append(record["profile"])
 
-        node_dict = {}
-        for node, bins_data in grouped.items():
-            node_dict[node] = {}
-            for cf_bin, profiles in bins_data.items():
-                n = len(profiles)
-                profiles_arr = np.array(profiles)        # (N, 8760)
-                hourly_profile = np.mean(profiles_arr, axis=0)
-                cf_mean = float(np.mean(hourly_profile))
-                total_P = n * self.turbine_capacity_mw
-                E_ann = float(np.sum(hourly_profile) * total_P / 1e3)  # GWh
+        cf_bin_dict = {}
+        for cf_bin, profiles in grouped.items():
+            n = len(profiles)
+            profiles_arr = np.array(profiles)        # (N, 8760)
+            hourly_profile = np.mean(profiles_arr, axis=0)
+            cf_mean = float(np.mean(hourly_profile))
+            total_P = n * self.turbine_capacity_mw
+            E_ann = float(np.sum(hourly_profile) * total_P / 1e3)  # GWh
 
-                node_dict[node][cf_bin] = {
-                    "N": float(n),
-                    "P": total_P,
-                    "CF_mean": cf_mean,
-                    "E_ann": E_ann,
-                    "hourly_profile": hourly_profile,
-                }
+            cf_bin_dict[cf_bin] = {
+                "N": float(n),
+                "P": total_P,
+                "CF_mean": cf_mean,
+                "E_ann": E_ann,
+                "hourly_profile": hourly_profile,
+            }
 
-        logging.info(f"Aggregated to {len(node_dict)} nodes")
-        return node_dict
+        logging.info(f"Aggregated {len(turbine_records)} turbines into {len(cf_bin_dict)} CF bins")
+        return cf_bin_dict
 
     # =========================================================================
     # NetCDF output  (identical format to s2z_BIO2NexusE wind_node_nc.py)
     # =========================================================================
 
-    def _save_node_dict_netcdf(self, node_dict: Dict, placement_name: str) -> None:
-        """Save node-level data to NetCDF using the same schema as BIO2NexusE."""
+    def _save_node_dict_netcdf(self, cf_bin_dict: Dict, placement_name: str) -> None:
+        """Save CF-bin aggregated data to NetCDF. Dims: (bin,) and (time, bin)."""
         output_dir = self.config["paths"]["output_dir"]
         os.makedirs(output_dir, exist_ok=True)
         nc_path = os.path.join(output_dir, f"node_dict_{placement_name}.nc")
 
-        nodes = sorted(node_dict.keys())
-        n_nodes = len(nodes)
         cf_bin_to_idx = {label: i for i, label in enumerate(self.cf_bin_labels)}
 
-        N_arr = np.full((n_nodes, self.n_bins), np.nan)
-        P_arr = np.full((n_nodes, self.n_bins), np.nan)
-        CF_arr = np.full((n_nodes, self.n_bins), np.nan)
-        E_arr = np.full((n_nodes, self.n_bins), np.nan)
-        prof_arr = np.full((n_nodes, self.n_hours, self.n_bins), np.nan)
+        N_arr    = np.full(self.n_bins, np.nan)
+        P_arr    = np.full(self.n_bins, np.nan)
+        CF_arr   = np.full(self.n_bins, np.nan)
+        E_arr    = np.full(self.n_bins, np.nan)
+        prof_arr = np.full((self.n_hours, self.n_bins), np.nan)
 
-        for ni, node in enumerate(nodes):
-            for cf_bin, m in node_dict[node].items():
-                bi = cf_bin_to_idx.get(cf_bin)
-                if bi is None:
-                    continue
-                N_arr[ni, bi] = m["N"]
-                P_arr[ni, bi] = m["P"]
-                CF_arr[ni, bi] = m["CF_mean"]
-                E_arr[ni, bi] = m["E_ann"]
-                prof_arr[ni, :, bi] = m["hourly_profile"]
+        for cf_bin, m in cf_bin_dict.items():
+            bi = cf_bin_to_idx.get(cf_bin)
+            if bi is None:
+                continue
+            N_arr[bi]       = m["N"]
+            P_arr[bi]       = m["P"]
+            CF_arr[bi]      = m["CF_mean"]
+            E_arr[bi]       = m["E_ann"]
+            prof_arr[:, bi] = m["hourly_profile"]
 
         ds = xr.Dataset(
             data_vars={
-                "N":              (["node", "bin"], N_arr),
-                "P":              (["node", "bin"], P_arr),
-                "CF_mean":        (["node", "bin"], CF_arr),
-                "E_ann":          (["node", "bin"], E_arr),
-                "hourly_profile": (["node", "time", "bin"], prof_arr),
+                "N":              (["bin"], N_arr),
+                "P":              (["bin"], P_arr),
+                "CF_mean":        (["bin"], CF_arr),
+                "E_ann":          (["bin"], E_arr),
+                "hourly_profile": (["time", "bin"], prof_arr),
             },
             coords={
-                "node": nodes,
                 "bin":  np.arange(self.n_bins),
                 "time": np.arange(self.n_hours),
             },
@@ -514,8 +484,8 @@ class NodeDictClimate:
 
         ds.attrs.update(
             {
-                "title":              "Node-level wind energy data (climate scenarios)",
-                "description":        "Aggregated wind energy profiles and metrics by node and CF bin",
+                "title":              "Wind energy data by CF bin (climate scenarios)",
+                "description":        "Aggregated wind energy profiles and metrics per CF bin",
                 "placement_name":     placement_name,
                 "created":            pd.Timestamp.now().isoformat(),
                 "source":             "wind_node_nc_climate",
@@ -554,18 +524,11 @@ class NodeDictClimate:
         os.makedirs(validation_dir, exist_ok=True)
         report_path = os.path.join(validation_dir, f"validation_{placement_name}.xlsx")
 
-        municipalities = (
-            self.turbine_placements["municipality"].values
-            if "municipality" in self.turbine_placements.columns
-            else ["N/A"] * len(self.turbine_placements)
-        )
-
         df_turbines = pd.DataFrame(
             {
-                "turbine_id":   self.turbine_placements.index,
-                "municipality": municipalities,
-                "cf_mean":      mean_cf,
-                "cf_bin":       cf_bins.astype(str),
+                "turbine_id": self.turbine_placements.index,
+                "cf_mean":    mean_cf,
+                "cf_bin":     cf_bins.astype(str),
             }
         )
 
@@ -608,18 +571,10 @@ class NodeDictClimate:
 
             for bi in range(self.n_bins):
                 cf_label = self.cf_bin_display_labels[bi]
-                N_data = ds["N"].isel(bin=bi).values
-                P_data = ds["P"].isel(bin=bi).values
-                CF_data = ds["CF_mean"].isel(bin=bi).values
-                E_data = ds["E_ann"].isel(bin=bi).values
-
-                N_total = float(np.nansum(N_data))
-                P_total = float(np.nansum(P_data))
-                E_total = float(np.nansum(E_data)) / 1000   # GWh → TWh
-                CF_w = (
-                    float(np.nansum(CF_data * P_data) / P_total)
-                    if P_total > 0 else np.nan
-                )
+                N_total = float(ds["N"].isel(bin=bi).values)
+                P_total = float(ds["P"].isel(bin=bi).values)
+                CF_w    = float(ds["CF_mean"].isel(bin=bi).values)
+                E_total = float(ds["E_ann"].isel(bin=bi).values) / 1000  # GWh → TWh
                 rows.append(
                     {
                         "dataset":    placement_name,
