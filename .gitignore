@@ -10,3 +10,5 @@ data/4_plots/coarse_wind_speed/
 
 climate_to_nexus.gqz
 data/
+modules/old/
+modules/test_files/
