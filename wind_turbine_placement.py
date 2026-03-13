@@ -98,16 +98,23 @@ class WindTurbinePlacement:
         self.config = load_config(config_path) if config_path else DEFAULT_CONFIG
         self.gdf_municipalities: Optional[gpd.GeoDataFrame] = None
         self.wind_raster: Optional[xr.DataArray] = None
+        self.windtopo_valid_mask: Optional[xr.DataArray] = None
         self.all_gdfs: List[gpd.GeoDataFrame] = []
         self.all_summaries: List[pd.DataFrame] = []
         logging.info("Initialized WindTurbinePlacement processor")
 
     def process(self) -> None:
         """Run the complete pipeline for all configured RCP scenarios."""
-        rcp_scenarios = self.config.get("rcps", {}).get("scenarios", ["rcp26"])
+        testing = self.config.get("testing", {})
+        if testing.get("enabled", False):
+            rcp_scenarios = [testing["rcp"]]
+            logging.info(f"TEST MODE: running only {rcp_scenarios}, year={testing.get('year')}")
+        else:
+            rcp_scenarios = self.config.get("rcps", {}).get("scenarios", ["rcp26"])
 
         self._load_municipalities()
         self._validate_mask_configuration()
+        self._load_windtopo_data_mask()
 
         for rcp in rcp_scenarios:
             logging.info("=" * 70)
@@ -136,7 +143,7 @@ class WindTurbinePlacement:
         Path(os.path.join(paths["output_geojson_dir"], rcp)).mkdir(parents=True, exist_ok=True)
         Path(os.path.join(paths["output_validation_dir"], rcp)).mkdir(parents=True, exist_ok=True)
         logging.info(f"Output directories ready for {rcp}")
-
+ 
     def _load_municipalities(self) -> None:
         gdf_path = self.config["paths"]["gdf_municipalities"]
         self.gdf_municipalities = gpd.read_file(gdf_path)
@@ -153,6 +160,85 @@ class WindTurbinePlacement:
         if not tif_files:
             raise ValueError(f"No .tif files found in {folder_mask}")
         logging.info(f"Discovered {len(tif_files)} masks: {[f.stem for f in tif_files]}")
+
+    def _get_or_prepare_windtopo_mean_tif(self) -> str:
+        """
+        Return path to the WindTopo annual mean TIF (EPSG:4326, coord-shifted to
+        align with historic_cf_tif), computing and caching it if it does not exist.
+        Stored alongside the climate CF mean TIFs.
+        """
+        mean_tif_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
+        tif_path = os.path.join(mean_tif_dir, "windtopo_annual_mean.tif")
+        if not os.path.exists(tif_path):
+            logging.info("WindTopo annual mean TIF not found — computing now...")
+            self._compute_windtopo_mean_tif(tif_path)
+        else:
+            logging.info(f"Using existing WindTopo mean TIF: {tif_path}")
+        return tif_path
+
+    def _compute_windtopo_mean_tif(self, out_tif_path: str) -> None:
+        """
+        Load WindTopo NC, apply the same coordinate shift used for the climate zarr
+        (aligns to historic_cf_tif pixel centres), compute temporal mean, save as
+        GeoTIFF. This ensures the WindTopo data mask is on the same grid as the
+        climate CF mean TIFs.
+        """
+        nc_path = self.config["paths"]["wind_topo_nc"]
+        logging.info(f"[compute_windtopo_mean_tif] nc={nc_path}")
+        logging.info(f"  output: {out_tif_path}")
+
+        ds = xr.open_dataset(nc_path, chunks="auto")
+        data_var = next(v for v in ds.data_vars if ds[v].ndim > 0)
+        da = ds[data_var]
+        logging.info(f"  Variable: '{data_var}'  shape={da.shape}")
+
+        # Apply coord shift to align with historic CF TIF pixel centres
+        historic_cf_tif = self.config["paths"].get("historic_cf_tif", "")
+        if historic_cf_tif and Path(historic_cf_tif).exists():
+            da = self._apply_coord_shift(da, historic_cf_tif)
+        else:
+            logging.warning("historic_cf_tif not found — skipping coordinate shift for WindTopo")
+
+        # Temporal mean
+        logging.info("  Computing WindTopo temporal mean...")
+        if "time" in da.dims:
+            da_mean = da.mean("time").compute()
+        else:
+            da_mean = da.compute()
+        logging.info("  Done.")
+
+        # Save as GeoTIFF
+        da_mean = da_mean.rename({"lat": "y", "lon": "x"})
+        da_mean = da_mean.rio.set_spatial_dims(x_dim="x", y_dim="y")
+        da_mean = da_mean.rio.write_crs("EPSG:4326")
+        Path(out_tif_path).parent.mkdir(parents=True, exist_ok=True)
+        da_mean.rio.to_raster(out_tif_path)
+        ds.close()
+        logging.info(f"  Saved: {out_tif_path}")
+
+    def _load_windtopo_data_mask(self) -> None:
+        """
+        If masks.use_windtopo_data_mask is true, derive the valid-data mask from
+        the coord-shifted WindTopo annual mean TIF (computed/cached by
+        _get_or_prepare_windtopo_mean_tif). Pixels that are NaN in the mean TIF
+        are excluded. The mask is stored as uint8 in EPSG:2056.
+        """
+        if not self.config.get("masks", {}).get("use_windtopo_data_mask", False):
+            return
+
+        mean_tif_path = self._get_or_prepare_windtopo_mean_tif()
+        logging.info(f"Building WindTopo data mask from: {mean_tif_path}")
+
+        da = rxr.open_rasterio(mean_tif_path, masked=True).squeeze("band", drop=True)
+        if da.rio.crs is None:
+            da = da.rio.write_crs("EPSG:4326")
+        da = da.rio.reproject("EPSG:2056")
+
+        # 1 where data is valid (not NaN); uint8 with explicit nodata=0
+        # so rioxarray can reproject without trying to cast NaN to integer
+        self.windtopo_valid_mask = (~np.isnan(da)).astype(np.uint8).rio.write_nodata(0)
+        n_valid = int(self.windtopo_valid_mask.values.sum())
+        logging.info(f"WindTopo data mask ready: {n_valid} valid pixels (EPSG:2056)")
 
     # =========================================================================
     # Climate CF TIF preparation
@@ -263,12 +349,18 @@ class WindTurbinePlacement:
         else:
             logging.warning("historic_cf_tif not found — skipping coordinate shift")
 
-        # 5. Temporal mean over all years
+        # 5. Optionally restrict to a single year (test mode)
+        test_year = self.config.get("testing", {}).get("year") if self.config.get("testing", {}).get("enabled", False) else None
+        if test_year is not None:
+            da = da.sel(time=da["time"].dt.year == test_year)
+            logging.info(f"  TEST MODE: filtered to year {test_year}, {len(da['time'])} time steps")
+
+        # 6. Temporal mean over all years
         logging.info("  Computing temporal mean (this may take several minutes)...")
         da_mean = da.mean("time").compute()
         logging.info("  Done.")
 
-        # 6. Save as GeoTIFF
+        # 7. Save as GeoTIFF
         da_mean = da_mean.rename({"lat": "y", "lon": "x"})
         da_mean = da_mean.rio.set_spatial_dims(x_dim="x", y_dim="y")
         da_mean = da_mean.rio.write_crs("EPSG:4326")
@@ -358,9 +450,15 @@ class WindTurbinePlacement:
     # =========================================================================
 
     def _process_all_masks(self, rcp: str) -> None:
-        """Process every .tif file found in folder_mask."""
+        """Process every .tif file found in folder_mask (one in test mode)."""
         folder_path = Path(self.config["masks"]["folder_mask"])
-        tif_files = list(folder_path.glob("*.tif")) + list(folder_path.glob("*.tiff"))
+        tif_files = sorted(
+            list(folder_path.glob("*.tif")) + list(folder_path.glob("*.tiff"))
+        )
+        testing = self.config.get("testing", {})
+        if testing.get("enabled", False):
+            tif_files = tif_files[:1]
+            logging.info(f"TEST MODE: processing only one mask: {tif_files[0].name if tif_files else 'none'}")
         for tif_file in tif_files:
             mask_name = tif_file.stem
             gdf_placed, df_summary = self._process_mask(mask_name, str(tif_file))
@@ -403,6 +501,12 @@ class WindTurbinePlacement:
     ) -> Tuple[np.ndarray, np.ndarray]:
         """Apply mask to wind raster and filter by CF threshold."""
         wind_filtered = self.wind_raster.where(mask_da == 1)
+
+        # Optionally exclude pixels where WindTopo NC has no data
+        if self.windtopo_valid_mask is not None:
+            wt_aligned = self.windtopo_valid_mask.rio.reproject_match(wind_filtered)
+            wind_filtered = wind_filtered.where(wt_aligned == 1)
+
         y_idx, x_idx = np.where(~np.isnan(wind_filtered.values))
         cf_values = wind_filtered.values[y_idx, x_idx]
         xs = wind_filtered.x.values[x_idx]
