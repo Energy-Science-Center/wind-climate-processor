@@ -7,19 +7,13 @@ author = "Jara Spaete"
 [paths]
 # Folder containing turbine placement GeoJSON files (output of wind_turbine_placement.py)
 # GeoJSON files must match pattern *{rcp}*.geojson to be picked up per RCP
-folder_placement = "data/3_final_files/wind/turbine_placement/geojson"
+folder_placement = "data/3_final_files/wind/turbine_placement/geojson/rcp26"
 
 # Climate zarr datasets (one per RCP)
 zarr_dir = "data/1_inputs/climate_wind/capacity_factor_1h_250m"
 
-# WindTopo NC — used only to derive Switzerland crop extent (coordinates only)
-wind_topo_nc = "data/1_inputs/climate_wind/historical_high_temporal_spatial_resolution/WindTopo_windspeed_100m_res5x.nc"
-
-# Historic CF TIF used for zarr coordinate shift alignment
-historic_cf_tif = "H:/repos/s2z_BIO2NexusE/data/1_input/wind/high-spatial/wind_power_enercon_e92_2350_98m/CH_OREES_mask_2016_1h_quarterPx_2016123118_2016123123_pow_wt_enercon_e92_2350_capacity_factor.tif"
-
-# Municipality → node mapping pickle
-node_mapping_file = "data/1_inputs/nexuse/munis_nodes_names.pickle"
+# WindTopo mask TIF — used only to derive Switzerland crop extent
+wind_topo_mask = "data/1_inputs/historical/historical/WindTopo_windspeed_100m_res5x/CH_OREES_mask_2016_1h_quarterPx_2016010100_2016010105_vel_resX5_wt_100.tif"
 
 # Output directories
 output_dir     = "data/3_final_files/wind/wind_node_nc"
@@ -30,6 +24,9 @@ turbine_capacity_MW = 2.35
 log_level           = "INFO"
 create_summary      = true
 zarr_var_name       = "E-92_2350"
+# Must match the shift used in wind_turbine_placement.py
+cf_pixel_shift_dx   =  5   # positive = east
+cf_pixel_shift_dy   =  0   # positive = north
 
 [cf_bins]
 edges          = [0, 0.15, 0.2, 0.25, 0.3, 1]
@@ -40,7 +37,7 @@ display_labels = ["cf < 0.15", "0.15-0.2", "0.2-0.25", "0.25-0.3", "≥ 0.3"]
 months = [10, 11, 12, 1, 2, 3]
 
 [rcps]
-scenarios = ["rcp26", "rcp85"]
+scenarios = ["rcp26"]
 
 # Year mapping: zarr_year → nexus_year
 # rcp26 available zarr years: 2030, 2039, 2050  →  Nexus-E years: 2030, 2040, 2050

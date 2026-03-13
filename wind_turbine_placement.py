@@ -11,14 +11,14 @@ Follows the same class-based structure as wind_turbine_placement_v2 in s2z_BIO2N
 Key differences from s2z_BIO2NexusE:
 - CF raster is derived from climate zarr datasets (one mean TIF per RCP),
   not the historic WIND-TOPO TIF.
-- Switzerland crop extent is determined from the WindTopo NC file coordinates
+- Switzerland crop extent is determined from the WindTopo mask TIF bounds
   (no hardcoded bounding box).
 - No public acceptance overlay.
 - Processes all RCP scenarios defined in config.
 - Masks are loaded from s2z_BIO2NexusE combined_masks folder.
 
 Data flow (per RCP):
-1. Derive Switzerland bounding box from WindTopo NC coordinates.
+1. Derive Switzerland bounding box from WindTopo mask TIF.
 2. Load zarr, crop to CH extent, apply pixel-grid coordinate shift, compute
    temporal mean CF, save as GeoTIFF (skipped if TIF already exists).
 3. Reproject mean CF TIF to EPSG:2056.
@@ -41,6 +41,7 @@ import geopandas as gpd
 import xarray as xr
 import rioxarray as rxr
 from pathlib import Path
+from pyproj import Transformer
 from shapely.geometry import Point
 from scipy.spatial import KDTree
 from datetime import datetime
@@ -84,7 +85,7 @@ class WindTurbinePlacement:
     Place wind turbines on combined land-use masks using climate CF TIFs.
 
     For each RCP scenario defined in config:
-    1. Prepare mean CF TIF (computed from zarr, cropped to Switzerland via WindTopo NC).
+    1. Prepare mean CF TIF (computed from zarr, cropped to Switzerland via WindTopo mask TIF).
     2. Load all .tif masks from folder_mask.
     3. For each mask: greedy unconstrained turbine placement, municipality
        assignment, GeoJSON output and validation report.
@@ -161,84 +162,29 @@ class WindTurbinePlacement:
             raise ValueError(f"No .tif files found in {folder_mask}")
         logging.info(f"Discovered {len(tif_files)} masks: {[f.stem for f in tif_files]}")
 
-    def _get_or_prepare_windtopo_mean_tif(self) -> str:
-        """
-        Return path to the WindTopo annual mean TIF (EPSG:4326, coord-shifted to
-        align with historic_cf_tif), computing and caching it if it does not exist.
-        Stored alongside the climate CF mean TIFs.
-        """
-        mean_tif_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
-        tif_path = os.path.join(mean_tif_dir, "windtopo_annual_mean.tif")
-        if not os.path.exists(tif_path):
-            logging.info("WindTopo annual mean TIF not found — computing now...")
-            self._compute_windtopo_mean_tif(tif_path)
-        else:
-            logging.info(f"Using existing WindTopo mean TIF: {tif_path}")
-        return tif_path
-
-    def _compute_windtopo_mean_tif(self, out_tif_path: str) -> None:
-        """
-        Load WindTopo NC, apply the same coordinate shift used for the climate zarr
-        (aligns to historic_cf_tif pixel centres), compute temporal mean, save as
-        GeoTIFF. This ensures the WindTopo data mask is on the same grid as the
-        climate CF mean TIFs.
-        """
-        nc_path = self.config["paths"]["wind_topo_nc"]
-        logging.info(f"[compute_windtopo_mean_tif] nc={nc_path}")
-        logging.info(f"  output: {out_tif_path}")
-
-        ds = xr.open_dataset(nc_path, chunks="auto")
-        data_var = next(v for v in ds.data_vars if ds[v].ndim > 0)
-        da = ds[data_var]
-        logging.info(f"  Variable: '{data_var}'  shape={da.shape}")
-
-        # Apply coord shift to align with historic CF TIF pixel centres
-        historic_cf_tif = self.config["paths"].get("historic_cf_tif", "")
-        if historic_cf_tif and Path(historic_cf_tif).exists():
-            da = self._apply_coord_shift(da, historic_cf_tif)
-        else:
-            logging.warning("historic_cf_tif not found — skipping coordinate shift for WindTopo")
-
-        # Temporal mean
-        logging.info("  Computing WindTopo temporal mean...")
-        if "time" in da.dims:
-            da_mean = da.mean("time").compute()
-        else:
-            da_mean = da.compute()
-        logging.info("  Done.")
-
-        # Save as GeoTIFF
-        da_mean = da_mean.rename({"lat": "y", "lon": "x"})
-        da_mean = da_mean.rio.set_spatial_dims(x_dim="x", y_dim="y")
-        da_mean = da_mean.rio.write_crs("EPSG:4326")
-        Path(out_tif_path).parent.mkdir(parents=True, exist_ok=True)
-        da_mean.rio.to_raster(out_tif_path)
-        ds.close()
-        logging.info(f"  Saved: {out_tif_path}")
-
     def _load_windtopo_data_mask(self) -> None:
         """
-        If masks.use_windtopo_data_mask is true, derive the valid-data mask from
-        the coord-shifted WindTopo annual mean TIF (computed/cached by
-        _get_or_prepare_windtopo_mean_tif). Pixels that are NaN in the mean TIF
-        are excluded. The mask is stored as uint8 in EPSG:2056.
+        If masks.use_windtopo_data_mask is true, load the WindTopo mask TIF directly.
+        Pixels that are NaN in the TIF are excluded from turbine placement.
+        The mask is stored in EPSG:4326 to match the wind raster.
         """
         if not self.config.get("masks", {}).get("use_windtopo_data_mask", False):
             return
 
-        mean_tif_path = self._get_or_prepare_windtopo_mean_tif()
-        logging.info(f"Building WindTopo data mask from: {mean_tif_path}")
+        mask_tif_path = self.config["paths"]["wind_topo_mask"]
+        logging.info(f"Building WindTopo data mask from: {mask_tif_path}")
 
-        da = rxr.open_rasterio(mean_tif_path, masked=True).squeeze("band", drop=True)
+        da = rxr.open_rasterio(mask_tif_path, masked=True).isel(band=0, drop=True)
         if da.rio.crs is None:
             da = da.rio.write_crs("EPSG:4326")
-        da = da.rio.reproject("EPSG:2056")
+        elif da.rio.crs.to_epsg() != 4326:
+            da = da.rio.reproject("EPSG:4326")
 
         # 1 where data is valid (not NaN); uint8 with explicit nodata=0
         # so rioxarray can reproject without trying to cast NaN to integer
         self.windtopo_valid_mask = (~np.isnan(da)).astype(np.uint8).rio.write_nodata(0)
         n_valid = int(self.windtopo_valid_mask.values.sum())
-        logging.info(f"WindTopo data mask ready: {n_valid} valid pixels (EPSG:2056)")
+        logging.info(f"WindTopo data mask ready: {n_valid} valid pixels (EPSG:4326)")
 
     # =========================================================================
     # Climate CF TIF preparation
@@ -246,28 +192,22 @@ class WindTurbinePlacement:
 
     def _get_windtopo_bounds(self) -> Tuple[float, float, float, float]:
         """
-        Open WindTopo NC and read only coordinate arrays to derive the
-        Switzerland bounding box. The file itself is never fully loaded.
+        Read WindTopo mask TIF bounds to derive the Switzerland bounding box.
 
         Returns:
             (lat_min, lat_max, lon_min, lon_max) with a 0.1° buffer.
         """
-        path = self.config["paths"]["wind_topo_nc"]
+        path = self.config["paths"]["wind_topo_mask"]
         logging.info(f"Reading WindTopo bounds from: {path}")
-        ds = xr.open_dataset(path, chunks=None)
-        lat_name = "lat" if "lat" in ds.coords else "y"
-        lon_name = "lon" if "lon" in ds.coords else "x"
-        lat_vals = ds[lat_name].values
-        lon_vals = ds[lon_name].values
-        ds.close()
+        da = rxr.open_rasterio(path, masked=True)
+        if da.rio.crs is None:
+            da = da.rio.write_crs("EPSG:4326")
+        elif da.rio.crs.to_epsg() != 4326:
+            da = da.rio.reproject("EPSG:4326")
+        left, bottom, right, top = da.rio.bounds()
 
         buf = 0.1
-        bounds = (
-            float(np.nanmin(lat_vals)) - buf,
-            float(np.nanmax(lat_vals)) + buf,
-            float(np.nanmin(lon_vals)) - buf,
-            float(np.nanmax(lon_vals)) + buf,
-        )
+        bounds = (bottom - buf, top + buf, left - buf, right + buf)
         logging.info(
             f"WindTopo bounds (buffered): lat=[{bounds[0]:.3f}, {bounds[1]:.3f}]"
             f"  lon=[{bounds[2]:.3f}, {bounds[3]:.3f}]"
@@ -291,35 +231,32 @@ class WindTurbinePlacement:
         return da
 
     @staticmethod
-    def _apply_coord_shift(da: xr.DataArray, historic_cf_tif_path: str) -> xr.DataArray:
+    def _apply_pixel_shift(da: xr.DataArray, dx_px: int, dy_px: int) -> xr.DataArray:
         """
-        Shift zarr lat/lon coordinates so that the zarr UL pixel centre aligns
-        with the historic CF TIF pixel centre. This corrects the sub-pixel
-        offset between the two grids.
+        Shift a DataArray's x/y coordinates by *dx_px* / *dy_px* pixels.
+
+        Positive dx_px moves east; positive dy_px moves north.
+        The DataArray must already have x/y spatial dims (i.e. after rename
+        from lon/lat).
         """
-        da_ref = rxr.open_rasterio(historic_cf_tif_path, masked=True).squeeze()
-        da_ref = da_ref.rio.write_crs("EPSG:4326", inplace=False)
-        tf = da_ref.rio.transform()
-        resx, resy = tf.a, tf.e
-        ul_lon_ref = tf.c + resx / 2.0
-        ul_lat_ref = tf.f + resy / 2.0
-
-        lon0 = float(da["lon"].values[0])
-        lat0 = float(da["lat"].values[0])
-        dlon = ul_lon_ref - lon0
-        dlat = ul_lat_ref - lat0
-
-        logging.info(f"Coord shift: Δlon={dlon:.8f}  Δlat={dlat:.8f}")
-        return da.assign_coords(
-            lon=("lon", da["lon"].values + dlon),
-            lat=("lat", da["lat"].values + dlat),
+        if dx_px == 0 and dy_px == 0:
+            return da
+        res = da.rio.resolution()   # (res_x, res_y); res_y is negative
+        dlon = dx_px * res[0]
+        dlat = dy_px * abs(res[1])
+        logging.info(
+            f"Pixel shift: {dx_px:+d}px lon, {dy_px:+d}px lat  "
+            f"→  Δlon={dlon:+.6f}°, Δlat={dlat:+.6f}°"
         )
+        return da.assign_coords(
+            x=("x", da.x.values + dlon),
+            y=("y", da.y.values + dlat),
+        ).rio.write_crs("EPSG:4326").rio.write_transform()
 
     def _compute_climate_cf_mean_tif(self, rcp: str, out_tif_path: str) -> None:
         """
-        Load climate zarr for *rcp*, crop to Switzerland (bounds from WindTopo NC),
-        optionally apply coordinate shift, compute temporal mean over all time
-        steps, and save as a GeoTIFF.
+        Load climate zarr for *rcp*, crop to Switzerland, compute temporal mean,
+        and save as an unshifted GeoTIFF.
         """
         paths = self.config["paths"]
         zarr_dir = paths["climate_cf_zarr_dir"]
@@ -342,49 +279,69 @@ class WindTurbinePlacement:
         da = self._bbox_crop(da, (lat_min, lat_max), (lon_min, lon_max))
         logging.info(f"  Shape after crop: {da.shape}")
 
-        # 4. Coordinate shift (align zarr grid to historic CF TIF pixel centres)
-        historic_cf_tif = paths.get("historic_cf_tif", "")
-        if historic_cf_tif and Path(historic_cf_tif).exists():
-            da = self._apply_coord_shift(da, historic_cf_tif)
-        else:
-            logging.warning("historic_cf_tif not found — skipping coordinate shift")
-
-        # 5. Optionally restrict to a single year (test mode)
+        # 4. Optionally restrict to a single year (test mode)
         test_year = self.config.get("testing", {}).get("year") if self.config.get("testing", {}).get("enabled", False) else None
         if test_year is not None:
             da = da.sel(time=da["time"].dt.year == test_year)
             logging.info(f"  TEST MODE: filtered to year {test_year}, {len(da['time'])} time steps")
 
-        # 6. Temporal mean over all years
+        # 5. Temporal mean over all years
         logging.info("  Computing temporal mean (this may take several minutes)...")
         da_mean = da.mean("time").compute()
         logging.info("  Done.")
 
-        # 7. Save as GeoTIFF
+        # 6. Save unshifted GeoTIFF
         da_mean = da_mean.rename({"lat": "y", "lon": "x"})
         da_mean = da_mean.rio.set_spatial_dims(x_dim="x", y_dim="y")
         da_mean = da_mean.rio.write_crs("EPSG:4326")
         Path(out_tif_path).parent.mkdir(parents=True, exist_ok=True)
         da_mean.rio.to_raster(out_tif_path)
-        logging.info(f"  Saved: {out_tif_path}")
+        logging.info(f"  Saved (unshifted): {out_tif_path}")
+
+    def _apply_shift_to_tif(self, rcp: str, mean_tif_path: str, shifted_tif_path: str) -> None:
+        """Read the unshifted mean TIF, apply pixel shift, save as shifted TIF."""
+        dx = self.config["processing"].get("cf_pixel_shift_dx", 0)
+        dy = self.config["processing"].get("cf_pixel_shift_dy", 0)
+        logging.info(f"Applying pixel shift (dx={dx:+d}, dy={dy:+d}) to {mean_tif_path}")
+        da = rxr.open_rasterio(mean_tif_path, masked=True).squeeze("band", drop=True)
+        if da.rio.crs is None:
+            da = da.rio.write_crs("EPSG:4326")
+        da_shifted = self._apply_pixel_shift(da, dx_px=dx, dy_px=dy)
+        da_shifted.rio.to_raster(shifted_tif_path)
+        logging.info(f"Saved (shifted): {shifted_tif_path}")
 
     def _get_or_prepare_climate_cf_tif(self, rcp: str) -> str:
-        """Return path to per-RCP mean CF TIF, computing it if it does not exist."""
+        """
+        Return path to the shifted per-RCP mean CF TIF.
+
+        Two-stage cache:
+          1. climate_cf_mean_{rcp}.tif       — raw temporal mean (slow to compute)
+          2. climate_cf_mean_{rcp}_shifted.tif — pixel-shifted copy (fast)
+
+        Set processing.force_reshift = true in the config to re-apply the shift
+        from the existing mean TIF without recomputing the mean from zarr.
+        """
         cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
-        tif_path = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}.tif")
-        if not os.path.exists(tif_path):
-            logging.info(f"CF TIF not found for {rcp} — computing now...")
-            self._compute_climate_cf_mean_tif(rcp, tif_path)
+        mean_tif    = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}.tif")
+        shifted_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}_shifted.tif")
+
+        if not os.path.exists(mean_tif):
+            logging.info(f"Mean TIF not found for {rcp} — computing from zarr (slow)...")
+            self._compute_climate_cf_mean_tif(rcp, mean_tif)
+
+        if not os.path.exists(shifted_tif):
+            self._apply_shift_to_tif(rcp, mean_tif, shifted_tif)
         else:
-            logging.info(f"Using existing CF TIF: {tif_path}")
-        return tif_path
+            logging.info(f"Using existing shifted CF TIF: {shifted_tif}")
+
+        return shifted_tif
 
     # =========================================================================
     # Data loading
     # =========================================================================
 
     @staticmethod
-    def _load_wind_raster(tif_path: str, dst_crs: str = "EPSG:2056") -> xr.DataArray:
+    def _load_wind_raster(tif_path: str, dst_crs: str = "EPSG:4326") -> xr.DataArray:
         """Load CF raster and reproject to Swiss projected CRS."""
         da = rxr.open_rasterio(tif_path, masked=True).squeeze("band", drop=True)
         if da.rio.crs is None:
@@ -415,12 +372,12 @@ class WindTurbinePlacement:
     ) -> List[Tuple[float, float, float]]:
         """
         Greedy placement: sort cells by CF descending, place turbine if the
-        nearest already-placed turbine is ≥ min_distance metres away.
+        nearest already-placed turbine is ≥ min_distance units away.
 
         Args:
-            grid_cells:   Nx2 array of (x, y) in EPSG:2056
+            grid_cells:   Nx2 array of (x, y) — units must match min_distance
             cf_values:    N array of capacity factors
-            min_distance: minimum spacing in metres
+            min_distance: minimum spacing (same unit as grid_cells coordinates)
 
         Returns:
             List of (x, y, cf) tuples for placed turbines
@@ -523,9 +480,23 @@ class WindTurbinePlacement:
     def _place_and_report(
         self, grid_cells: np.ndarray, cf_values: np.ndarray, mask_name: str
     ) -> List[Tuple[float, float, float]]:
+        # grid_cells are lon/lat (EPSG:4326 degrees) — project to EPSG:2056 so
+        # KDTree distances are in metres and distance_threshold_m is meaningful
+        to_2056 = Transformer.from_crs("EPSG:4326", "EPSG:2056", always_xy=True)
+        xs_m, ys_m = to_2056.transform(grid_cells[:, 0], grid_cells[:, 1])
+        grid_cells_m = np.column_stack([xs_m, ys_m])
+
         min_dist = self.config["processing"].get("distance_threshold_m", 500)
-        placed = self._place_turbines_greedy(grid_cells, cf_values, min_dist)
-        logging.info(f"Turbines placed: {len(placed)}")
+        placed_m = self._place_turbines_greedy(grid_cells_m, cf_values, min_dist)
+        logging.info(f"Turbines placed: {len(placed_m)}")
+
+        # Convert placed positions back to EPSG:4326
+        to_4326 = Transformer.from_crs("EPSG:2056", "EPSG:4326", always_xy=True)
+        placed = [
+            (*to_4326.transform(x, y), cf)
+            for x, y, cf in placed_m
+        ]
+
         cap_mw = self.config["processing"].get("turbine_capacity_MW", 2.35)
         twh = sum(cf for _, _, cf in placed) * cap_mw * 8760 / 1e6
         logging.info(f"Est. annual generation for '{mask_name}': {twh:.3f} TWh")
@@ -605,12 +576,32 @@ class WindTurbinePlacement:
 
 
 # =============================================================================
-# Entry point
+# Entry points
 # =============================================================================
 
 def main():
     processor = WindTurbinePlacement()
-    processor.process()
+    mode = processor.config["processing"].get("mode", "full")
+
+    if mode == "reshift":
+        logging.info("Mode: reshift — re-applying pixel shift only")
+        testing = processor.config.get("testing", {})
+        if testing.get("enabled", False):
+            rcp_scenarios = [testing["rcp"]]
+        else:
+            rcp_scenarios = processor.config.get("rcps", {}).get("scenarios", ["rcp26"])
+
+        cf_mean_dir = processor.config["paths"]["climate_cf_mean_tif_dir"]
+        for rcp in rcp_scenarios:
+            mean_tif    = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}.tif")
+            shifted_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}_shifted.tif")
+            if not os.path.exists(mean_tif):
+                logging.error(f"Mean TIF not found for {rcp}: {mean_tif} — run with mode=\"full\" first")
+                continue
+            processor._apply_shift_to_tif(rcp, mean_tif, shifted_tif)
+        logging.info("Reshift complete.")
+    else:
+        processor.process()
 
 
 if __name__ == "__main__":
