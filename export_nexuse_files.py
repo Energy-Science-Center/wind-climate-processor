@@ -448,24 +448,24 @@ def main() -> None:
     config = _load_config(config_path)
 
     # --- NC folder ---
-    nc_folder = config.get("node_nc", {}).get("nc_folder")
+    paths_cfg = config.get("paths", {})
+    nc_folder = paths_cfg.get("nc_folder")
     if not nc_folder:
-        raise ValueError("Missing node_nc.nc_folder in TOML config")
+        raise ValueError("Missing paths.nc_folder in TOML config")
     nc_files = sorted(Path(nc_folder).glob("node_dict_*.nc"))
     if not nc_files:
         raise ValueError(f"No node_dict_*.nc files found in: {nc_folder}")
     logging.info(f"Found {len(nc_files)} NC files")
 
     # --- Output directory ---
-    output_dir = config.get("output", {}).get("output_dir")
+    output_dir = paths_cfg.get("output_dir")
     if not output_dir:
-        raise ValueError("Missing output.output_dir in TOML config")
+        raise ValueError("Missing paths.output_dir in TOML config")
     os.makedirs(output_dir, exist_ok=True)
 
     # --- Templates ---
-    templates_cfg = config.get("templates", {})
-    template_file_gens  = templates_cfg.get("template_file_gensTemplate")
-    template_file_nodes = templates_cfg.get("template_file_node_codes")
+    template_file_gens  = paths_cfg.get("gensTemplate")
+    template_file_nodes = paths_cfg.get("node_codes")
     if not template_file_gens or not Path(template_file_gens).exists():
         raise FileNotFoundError(f"gensTemplate not found: {template_file_gens}")
     if not template_file_nodes or not Path(template_file_nodes).exists():

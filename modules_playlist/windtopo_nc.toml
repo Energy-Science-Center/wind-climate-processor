@@ -1,25 +1,19 @@
 [module]
-name    = "windtopo_nc_mean"
-version = "1.0.0"
+name        = "windtopo_nc_mean"
 description = "Convert WindTopo TIFs to NC and compute temporal mean TIF"
-author  = "Jara Spaete"
+log_level   = "INFO"
 
 [paths]
 # Folder containing the original 6-band WindTopo TIF files
 tif_dir = "data/1_inputs/historical/historical/WindTopo_windspeed_100m_res5x"
 
-# Output paths — test mode (one file)
+# Output paths — single_tif = true (one file)
 output_nc_test       = "data/2_intermediate_files/wind/windtopo_nc/WindTopo_windspeed_100m_res5x_test.nc"
 output_mean_tif_test = "data/2_intermediate_files/wind/windtopo_nc/WindTopo_windspeed_100m_res5x_mean_test.tif"
 
-# Output paths — full mode (all files)
+# Output paths — single_tif = false (all files)
 output_nc       = "data/2_intermediate_files/wind/windtopo_nc/WindTopo_windspeed_100m_res5x.nc"
 output_mean_tif = "data/2_intermediate_files/wind/windtopo_nc/WindTopo_windspeed_100m_res5x_mean.tif"
 
 [processing]
-log_level = "INFO"
-
-[testing]
-# true  → one TIF only (fast shift check)
-# false → all TIFs, mean over all time steps
-enabled = false
+full_year = true   # false = first TIF only (~6 h), for a quick shift check

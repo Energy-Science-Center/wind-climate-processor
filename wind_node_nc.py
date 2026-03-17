@@ -28,9 +28,10 @@ Data flow (per RCP, per placement GeoJSON):
    a. Select zarr year slice, strip leap day if present → 8760h profiles.
    b. Extract profiles for all unique cells at once, distribute to turbines.
    c. Group by (node_id, cf_bin), compute mean profile per group.
-   d. Save as NetCDF: node_dict_{placement_name}_{rcp}_{nexus_year}.nc
-   e. Save per-year validation Excel.
-7. Optionally create an Excel summary across all output NC files.
+   d. Save per-year validation Excel.
+7. After all years: save combined NetCDF node_dict_{placement_name}_{rcp}.nc
+   (dims: node, year, time, bin) and Nexus-E CSV wind_nexus_{placement_name}_{rcp}.csv.
+8. Optionally create an Excel summary across all output NC files.
 
 Configuration: modules_playlist/wind_node_nc.toml
 """
@@ -80,7 +81,7 @@ def load_config(config_path: Optional[str] = None) -> Dict:
 
 DEFAULT_CONFIG = load_config()
 
-_log_level = DEFAULT_CONFIG.get("processing", {}).get("log_level", "INFO")
+_log_level = DEFAULT_CONFIG.get("module", {}).get("log_level", "INFO")
 logging.basicConfig(
     level=getattr(logging, _log_level),
     format="%(asctime)s - %(levelname)s - %(message)s",
@@ -178,7 +179,10 @@ class NodeDictClimate:
             return
         geojson_files = sorted(folder_placement.glob("*.geojson"))
         if not geojson_files:
-            logging.warning(f"No GeoJSON files found in {folder_placement}")
+            logging.error(
+                f"No GeoJSON files found in {folder_placement}. "
+                f"Expected files matching pattern: *{rcp}*.geojson"
+            )
             return
 
         logging.info(f"Found {len(geojson_files)} placement file(s) for {rcp}")
@@ -200,7 +204,8 @@ class NodeDictClimate:
             # CF bins from annual mean
             cf_bins = self._assign_cf_bins(mean_cf)
 
-            # Process each year
+            # Process each year — collect results before saving
+            year_results: Dict[int, Dict] = {}
             for zarr_year, nexus_year in year_map.items():
                 logging.info(f"  zarr year {zarr_year} → Nexus-E year {nexus_year}")
 
@@ -209,10 +214,16 @@ class NodeDictClimate:
                 )
 
                 node_cf_bin_dict = self._aggregate_by_node_cf_bin(turbine_records, cf_bins)
+                year_results[nexus_year] = node_cf_bin_dict
 
-                output_name = f"{placement_name}_{rcp}_{nexus_year}"
-                self._save_node_dict_netcdf(node_cf_bin_dict, output_name)
-                self._save_validation_report(output_name, mean_cf, cf_bins)
+                # Per-year validation report (unchanged)
+                val_name = f"{placement_name}_{rcp}_{nexus_year}"
+                self._save_validation_report(val_name, mean_cf, cf_bins)
+
+            # Save combined NC (all years in one file) and Nexus-E CSV
+            base_name = f"{placement_name}_{rcp}"
+            self._save_node_dict_netcdf_multi_year(year_results, base_name)
+            self._save_nexus_csv(year_results, base_name)
 
             logging.info(f"Completed: {placement_name}")
 
@@ -465,79 +476,147 @@ class NodeDictClimate:
         return result
 
     # =========================================================================
-    # NetCDF output  (identical format to s2z_BIO2NexusE wind_node_nc.py)
+    # NetCDF output
     # =========================================================================
 
-    def _save_node_dict_netcdf(self, node_cf_bin_dict: Dict, placement_name: str) -> None:
-        """Save node/CF-bin aggregated data to NetCDF. Dims: (node, bin) and (node, time, bin)."""
+    def _save_node_dict_netcdf_multi_year(
+        self, year_results: Dict[int, Dict], base_name: str
+    ) -> None:
+        """
+        Save node/CF-bin data for all years to a single NetCDF.
+
+        Dimensions:
+          N, P            : (node, bin)          — turbine count / capacity, year-invariant
+          CF_mean, E_ann  : (node, year, bin)     — energy stats vary per year
+          hourly_profile  : (node, year, time, bin)
+
+        Coordinates:
+          node : Nexus-E node IDs (strings)
+          year : Nexus-E scenario years (int, e.g. 2030 / 2040 / 2050)
+          time : hour-of-year index 0..8759
+          bin  : CF-bin labels (cat1..cat5)
+        """
         output_dir = self.config["paths"]["output_dir"]
         os.makedirs(output_dir, exist_ok=True)
-        nc_path = os.path.join(output_dir, f"node_dict_{placement_name}.nc")
+        nc_path = os.path.join(output_dir, f"node_dict_{base_name}.nc")
 
         cf_bin_to_idx = {label: i for i, label in enumerate(self.cf_bin_labels)}
 
-        node_ids   = sorted(set(k[0] for k in node_cf_bin_dict.keys()))
-        node_to_idx = {nid: i for i, nid in enumerate(node_ids)}
-        n_nodes     = len(node_ids)
+        nexus_years  = sorted(year_results.keys())
+        year_to_idx  = {yr: i for i, yr in enumerate(nexus_years)}
+        n_years      = len(nexus_years)
+
+        # Union of all node IDs across all years
+        all_node_ids = sorted(
+            set(k[0] for yr_dict in year_results.values() for k in yr_dict.keys())
+        )
+        node_to_idx = {nid: i for i, nid in enumerate(all_node_ids)}
+        n_nodes     = len(all_node_ids)
 
         N_arr    = np.full((n_nodes, self.n_bins), np.nan)
         P_arr    = np.full((n_nodes, self.n_bins), np.nan)
-        CF_arr   = np.full((n_nodes, self.n_bins), np.nan)
-        E_arr    = np.full((n_nodes, self.n_bins), np.nan)
-        prof_arr = np.full((n_nodes, self.n_hours, self.n_bins), np.nan)
+        CF_arr   = np.full((n_nodes, n_years, self.n_bins), np.nan)
+        E_arr    = np.full((n_nodes, n_years, self.n_bins), np.nan)
+        prof_arr = np.full((n_nodes, n_years, self.n_hours, self.n_bins), np.nan)
 
-        for (node_id, cf_bin), m in node_cf_bin_dict.items():
-            ni = node_to_idx[node_id]
-            bi = cf_bin_to_idx.get(cf_bin)
-            if bi is None:
-                continue
-            N_arr[ni, bi]       = m["N"]
-            P_arr[ni, bi]       = m["P"]
-            CF_arr[ni, bi]      = m["CF_mean"]
-            E_arr[ni, bi]       = m["E_ann"]
-            prof_arr[ni, :, bi] = m["hourly_profile"]
+        for nexus_year, node_cf_bin_dict in year_results.items():
+            yi = year_to_idx[nexus_year]
+            for (node_id, cf_bin), m in node_cf_bin_dict.items():
+                ni = node_to_idx.get(node_id)
+                bi = cf_bin_to_idx.get(cf_bin)
+                if ni is None or bi is None:
+                    continue
+                N_arr[ni, bi]             = m["N"]   # overwritten each year — value is identical
+                P_arr[ni, bi]             = m["P"]
+                CF_arr[ni, yi, bi]        = m["CF_mean"]
+                E_arr[ni, yi, bi]         = m["E_ann"]
+                prof_arr[ni, yi, :, bi]   = m["hourly_profile"]
 
         ds = xr.Dataset(
             data_vars={
-                "N":              (["node", "bin"], N_arr),
-                "P":              (["node", "bin"], P_arr),
-                "CF_mean":        (["node", "bin"], CF_arr),
-                "E_ann":          (["node", "bin"], E_arr),
-                "hourly_profile": (["node", "time", "bin"], prof_arr),
+                "N":              (["node", "bin"],            N_arr),
+                "P":              (["node", "bin"],            P_arr),
+                "CF_mean":        (["node", "year", "bin"],    CF_arr),
+                "E_ann":          (["node", "year", "bin"],    E_arr),
+                "hourly_profile": (["node", "year", "time", "bin"], prof_arr),
             },
             coords={
-                "node": node_ids,
-                "bin":  np.arange(self.n_bins),
+                "node": all_node_ids,
+                "year": nexus_years,
+                "bin":  self.cf_bin_labels,
                 "time": np.arange(self.n_hours),
             },
         )
 
-        ds.attrs.update(
-            {
-                "title":              "Wind energy data by CF bin (climate scenarios)",
-                "description":        "Aggregated wind energy profiles and metrics per node and CF bin",
-                "placement_name":     placement_name,
-                "created":            pd.Timestamp.now().isoformat(),
-                "source":             "wind_node_nc_climate",
-                "turbine_capacity_MW": self.turbine_capacity_mw,
-                "cf_bin_edges":       str(self.cf_bin_edges),
-                "cf_bin_labels":      str(self.cf_bin_labels),
-            }
-        )
-        ds["N"].attrs = {"long_name": "Number of turbines", "units": "count"}
-        ds["P"].attrs = {"long_name": "Installed capacity", "units": "MW"}
-        ds["CF_mean"].attrs = {"long_name": "Mean capacity factor", "units": "dimensionless"}
-        ds["E_ann"].attrs = {"long_name": "Annual energy production", "units": "GWh"}
-        ds["hourly_profile"].attrs = {
-            "long_name": "Hourly capacity factor profile", "units": "dimensionless"
-        }
+        ds.attrs.update({
+            "title":               "Wind energy data by CF bin (climate scenarios)",
+            "description":         (
+                "Aggregated wind energy profiles and metrics per node, "
+                "Nexus-E scenario year, and CF bin"
+            ),
+            "placement_name":      base_name,
+            "created":             pd.Timestamp.now().isoformat(),
+            "source":              "wind_node_nc_climate",
+            "turbine_capacity_MW": self.turbine_capacity_mw,
+            "cf_bin_edges":        str(self.cf_bin_edges),
+            "cf_bin_labels":       str(self.cf_bin_labels),
+            "nexus_years":         str(nexus_years),
+        })
+        ds["N"].attrs             = {"long_name": "Number of turbines",            "units": "count"}
+        ds["P"].attrs             = {"long_name": "Installed capacity",            "units": "MW"}
+        ds["CF_mean"].attrs       = {"long_name": "Mean capacity factor",          "units": "dimensionless"}
+        ds["E_ann"].attrs         = {"long_name": "Annual energy production",      "units": "GWh"}
+        ds["hourly_profile"].attrs = {"long_name": "Hourly capacity factor profile", "units": "dimensionless"}
+        ds["year"].attrs          = {"long_name": "Nexus-E scenario year"}
+        ds["time"].attrs          = {"long_name": "Hour of year (0-indexed)",      "units": "hours"}
+        ds["bin"].attrs           = {"long_name": "CF bin label"}
 
         encoding = {
             var: {"zlib": True, "complevel": 4, "shuffle": True} for var in ds.data_vars
         }
         ds.to_netcdf(nc_path, encoding=encoding)
         ds.close()
-        logging.info(f"Saved: {nc_path}")
+        logging.info(f"Saved NC ({n_nodes} nodes, {n_years} years): {nc_path}")
+
+    # =========================================================================
+    # Nexus-E CSV output
+    # =========================================================================
+
+    def _save_nexus_csv(self, year_results: Dict[int, Dict], base_name: str) -> None:
+        """
+        Export all years to a single CSV for Nexus-E.
+
+        One row per (node_id, year, cf_bin).
+        Columns: node_id, year, cf_bin, N, P_MW, CF_mean, E_ann_GWh, h0001..h8760
+        """
+        output_dir = self.config["paths"]["output_dir"]
+        os.makedirs(output_dir, exist_ok=True)
+        csv_path = os.path.join(output_dir, f"wind_nexus_{base_name}.csv")
+
+        hour_cols = [f"h{h + 1:04d}" for h in range(self.n_hours)]
+        rows = []
+
+        for nexus_year in sorted(year_results.keys()):
+            node_cf_bin_dict = year_results[nexus_year]
+            for (node_id, cf_bin), m in sorted(node_cf_bin_dict.items()):
+                row = {
+                    "node_id":    node_id,
+                    "year":       nexus_year,
+                    "cf_bin":     cf_bin,
+                    "N":          int(m["N"]),
+                    "P_MW":       round(float(m["P"]), 4),
+                    "CF_mean":    round(float(m["CF_mean"]), 6),
+                    "E_ann_GWh":  round(float(m["E_ann"]), 4),
+                }
+                for h, val in enumerate(m["hourly_profile"]):
+                    row[hour_cols[h]] = round(float(val), 6)
+                rows.append(row)
+
+        df = pd.DataFrame(rows)
+        df.to_csv(csv_path, index=False)
+        logging.info(
+            f"Saved Nexus-E CSV ({len(df)} rows, {len(sorted(year_results))} years): {csv_path}"
+        )
 
     # =========================================================================
     # Validation output
@@ -584,7 +663,7 @@ class NodeDictClimate:
     # =========================================================================
 
     def _create_summary_all_datasets(self) -> None:
-        """Load all node_dict_*.nc files and write an Excel summary."""
+        """Load all node_dict_*.nc files and write an Excel summary (one row per node/year/bin)."""
         output_dir = self.config["paths"]["output_dir"]
         validation_dir = self.config["paths"]["validation_dir"]
 
@@ -596,28 +675,37 @@ class NodeDictClimate:
         logging.info(f"Creating summary from {len(nc_files)} NC files...")
         rows = []
 
+        # Map bin label → display label
+        bin_display = dict(zip(self.cf_bin_labels, self.cf_bin_display_labels))
+
         for nc_file in nc_files:
-            placement_name = nc_file.stem.replace("node_dict_", "")
+            dataset_name = nc_file.stem.replace("node_dict_", "")
             ds = xr.open_dataset(nc_file)
+            has_year_dim = "year" in ds.dims
 
             for node_id in ds.coords["node"].values:
-                for bi in range(self.n_bins):
-                    cf_label = self.cf_bin_display_labels[bi]
-                    N_total = float(ds["N"].sel(node=node_id, bin=bi).values)
-                    P_total = float(ds["P"].sel(node=node_id, bin=bi).values)
-                    CF_w    = float(ds["CF_mean"].sel(node=node_id, bin=bi).values)
-                    E_total = float(ds["E_ann"].sel(node=node_id, bin=bi).values) / 1000  # GWh → TWh
-                    rows.append(
-                        {
-                            "dataset":    placement_name,
+                years = ds.coords["year"].values if has_year_dim else [None]
+                for year in years:
+                    for bin_label in ds.coords["bin"].values:
+                        cf_range = bin_display.get(str(bin_label), str(bin_label))
+                        N_total = float(ds["N"].sel(node=node_id, bin=bin_label).values)
+                        P_total = float(ds["P"].sel(node=node_id, bin=bin_label).values)
+                        if has_year_dim and year is not None:
+                            CF_w    = float(ds["CF_mean"].sel(node=node_id, year=year, bin=bin_label).values)
+                            E_total = float(ds["E_ann"].sel(node=node_id, year=year, bin=bin_label).values) / 1000
+                        else:
+                            CF_w    = float(ds["CF_mean"].sel(node=node_id, bin=bin_label).values)
+                            E_total = float(ds["E_ann"].sel(node=node_id, bin=bin_label).values) / 1000
+                        rows.append({
+                            "dataset":    dataset_name,
                             "node_id":    node_id,
-                            "cf_range":   cf_label,
+                            "year":       int(year) if year is not None else None,
+                            "cf_range":   cf_range,
                             "N":          N_total,
                             "P_MW":       P_total,
                             "E_ann_TWh":  round(E_total, 2),
                             "CF_mean":    round(CF_w, 4) if not np.isnan(CF_w) else np.nan,
-                        }
-                    )
+                        })
             ds.close()
 
         df = pd.DataFrame(rows)

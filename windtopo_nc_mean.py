@@ -7,9 +7,9 @@ Purpose:
     the temporal mean as a GeoTIFF.  Used to verify whether the spatial
     shift in the existing WindTopo NC originates from the TIF → NC step.
 
-Modes (controlled by [testing].enabled in the TOML):
-    enabled = true  → one TIF only (fast shift check)
-    enabled = false → all TIFs concatenated into one NC, mean over all time steps
+Modes (controlled by [processing].full_year in the TOML):
+    full_year = true  → all TIFs concatenated into one NC, mean over all time steps
+    full_year = false → first TIF only (~6 h), for a quick shift check
 
 Pipeline:
     1. Collect TIF files (1 or all, depending on test mode).
@@ -157,14 +157,13 @@ def nc_mean_to_tif(nc_path: str, out_tif: str) -> None:
 def main(config_path: Optional[str] = None) -> None:
     cfg = load_config(config_path)
 
-    log_level = cfg.get("processing", {}).get("log_level", "INFO")
+    log_level = cfg.get("module", {}).get("log_level", "INFO")
     logging.basicConfig(
         level=getattr(logging, log_level),
         format="%(asctime)s - %(levelname)s - %(message)s",
     )
 
-    testing = cfg.get("testing", {})
-    test_mode = testing.get("enabled", True)
+    test_mode = not cfg.get("processing", {}).get("full_year", True)
 
     paths = cfg["paths"]
     root = Path(__file__).parent

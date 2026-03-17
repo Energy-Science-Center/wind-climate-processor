@@ -4,31 +4,20 @@ version = "1.0.0"
 description = "Export node-level NetCDF to Nexus-E profiles.csv and gens.csv"
 author = "Jara Spaete"
 
-[node_nc]
+[paths]
+# --- inputs ---
 # Folder containing node_dict_*.nc files (output of wind_node_nc.py)
-# Year is parsed from filename: node_dict_{mask}_{rcp}_{nexus_year}.nc
-nc_folder = "data/3_final_files/wind/wind_node_nc"
-
-[output]
-# One sub-folder per NC file is created: output_dir/{nc_stem}/profiles.csv + gens.csv
-output_dir = "data/3_final_files/nexuse/wind"
-
-[templates]
+nc_folder              = "data/3_final_files/wind/wind_node_nc"
 # Generator template row (CSV, same format as BIO2NexusE gensTemplate)
-template_file_gensTemplate = "H:/repos/s2z_BIO2NexusE/data/1_input/nexuse/gensTemplate.csv"
+gensTemplate           = "H:/repos/s2z_BIO2NexusE/data/1_input/nexuse/gensTemplate.csv"
 # Node codes lookup (Excel, Sheet1, same format as BIO2NexusE)
-template_file_node_codes   = "H:/repos/s2z_BIO2NexusE/data/1_input/nexuse/nodeCodes_voronoi_StrategicGrid2040.xlsx"
+node_codes             = "H:/repos/s2z_BIO2NexusE/data/1_input/nexuse/nodeCodes_voronoi_StrategicGrid2040.xlsx"
 
-[end_years]
-# Maps start_year (string key) → end_year for Nexus-E generator records
-"2030" = 2039
-"2040" = 2049
-"2050" = 2100
+# --- outputs ---
+# One sub-folder per NC file is created: output_dir/{nc_stem}/profiles.csv + gens.csv
+output_dir             = "data/3_final_files/nexuse/wind"
 
 [costs]
-# Cost data CSVs (from BIO2NexusE cost_data/ folder)
-data_dir   = "H:/repos/s2z_BIO2NexusE/modules/wind/cost_data"
-scenario   = "Reference"   # Low | Reference | High
-technology = "WindOn"
-size       = ""
-ic_lookup  = "WindOn"
+# Cost data CSVs 
+data_dir = "H:/repos/s2z_BIO2NexusE/modules/wind/cost_data"
+scenario = "Reference"   # Low | Reference | High

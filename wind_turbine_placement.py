@@ -22,7 +22,7 @@ Data flow (per RCP):
 2. Load zarr, crop to CH extent, apply pixel-grid coordinate shift, compute
    temporal mean CF, save as GeoTIFF (skipped if TIF already exists).
 3. Reproject mean CF TIF to EPSG:2056.
-4. For each mask .tif in folder_mask:
+4. For each mask .tif in placement_masks_dir:
    a. Align mask to CF raster grid.
    b. Filter cells by CF threshold.
    c. Greedy turbine placement (KDTree, min distance).
@@ -69,7 +69,7 @@ def load_config(config_path: Optional[str] = None) -> Dict:
 
 DEFAULT_CONFIG = load_config()
 
-_log_level = DEFAULT_CONFIG.get("processing", {}).get("log_level", "INFO")
+_log_level = DEFAULT_CONFIG.get("module", {}).get("log_level", "INFO")
 logging.basicConfig(
     level=getattr(logging, _log_level),
     format="%(asctime)s - %(levelname)s - %(message)s",
@@ -86,7 +86,7 @@ class WindTurbinePlacement:
 
     For each RCP scenario defined in config:
     1. Prepare mean CF TIF (computed from zarr, cropped to Switzerland via WindTopo mask TIF).
-    2. Load all .tif masks from folder_mask.
+    2. Load all .tif masks from placement_masks_dir.
     3. For each mask: greedy unconstrained turbine placement, municipality
        assignment, GeoJSON output and validation report.
 
@@ -107,12 +107,7 @@ class WindTurbinePlacement:
 
     def process(self) -> None:
         """Run the complete pipeline for all configured RCP scenarios."""
-        testing = self.config.get("testing", {})
-        if testing.get("enabled", False):
-            rcp_scenarios = [testing["rcp"]]
-            logging.info(f"TEST MODE: running only {rcp_scenarios}, year={testing.get('year')}")
-        else:
-            rcp_scenarios = self.config.get("rcps", {}).get("scenarios", ["rcp26"])
+        rcp_scenarios = self.config.get("processing", {}).get("scenarios", ["rcp26"])
 
         self._load_municipalities()
         self._load_voronoi()
@@ -148,7 +143,7 @@ class WindTurbinePlacement:
         logging.info(f"Output directories ready for {rcp}")
  
     def _load_municipalities(self) -> None:
-        gdf_path = self.config["paths"]["gdf_municipalities"]
+        gdf_path = self.config["paths"]["municipalities_shp"]
         self.gdf_municipalities = gpd.read_file(gdf_path)
         logging.info(f"Loaded {len(self.gdf_municipalities)} municipalities")
 
@@ -158,15 +153,15 @@ class WindTurbinePlacement:
         logging.info(f"Loaded {len(self.gdf_voronoi)} Voronoi node polygons")
 
     def _validate_mask_configuration(self) -> None:
-        folder_mask = self.config.get("masks", {}).get("folder_mask")
-        if not folder_mask:
-            raise ValueError("masks.folder_mask not defined in config")
-        folder_path = Path(folder_mask)
+        placement_masks_dir = self.config.get("paths", {}).get("placement_masks_dir")
+        if not placement_masks_dir:
+            raise ValueError("masks.placement_masks_dir not defined in config")
+        folder_path = Path(placement_masks_dir)
         if not folder_path.exists():
-            raise FileNotFoundError(f"folder_mask not found: {folder_mask}")
+            raise FileNotFoundError(f"placement_masks_dir not found: {placement_masks_dir}")
         tif_files = list(folder_path.glob("*.tif")) + list(folder_path.glob("*.tiff"))
         if not tif_files:
-            raise ValueError(f"No .tif files found in {folder_mask}")
+            raise ValueError(f"No .tif files found in {placement_masks_dir}")
         logging.info(f"Discovered {len(tif_files)} masks: {[f.stem for f in tif_files]}")
 
     def _load_windtopo_data_mask(self) -> None:
@@ -175,7 +170,7 @@ class WindTurbinePlacement:
         Pixels that are NaN in the TIF are excluded from turbine placement.
         The mask is stored in EPSG:4326 to match the wind raster.
         """
-        if not self.config.get("masks", {}).get("use_windtopo_data_mask", False):
+        if not self.config.get("paths", {}).get("use_windtopo_data_mask", True):
             return
 
         mask_tif_path = self.config["paths"]["wind_topo_mask"]
@@ -286,11 +281,11 @@ class WindTurbinePlacement:
         da = self._bbox_crop(da, (lat_min, lat_max), (lon_min, lon_max))
         logging.info(f"  Shape after crop: {da.shape}")
 
-        # 4. Optionally restrict to a single year (test mode)
-        test_year = self.config.get("testing", {}).get("year") if self.config.get("testing", {}).get("enabled", False) else None
-        if test_year is not None:
-            da = da.sel(time=da["time"].dt.year == test_year)
-            logging.info(f"  TEST MODE: filtered to year {test_year}, {len(da['time'])} time steps")
+        # 4. Optionally restrict to a single year
+        single_year = self.config.get("processing", {}).get("single_year")
+        if single_year is not None:
+            da = da.sel(time=da["time"].dt.year == single_year)
+            logging.info(f"  single_year={single_year}: {len(da['time'])} time steps")
 
         # 5. Temporal mean over all years
         logging.info("  Computing temporal mean (this may take several minutes)...")
@@ -420,15 +415,14 @@ class WindTurbinePlacement:
     # =========================================================================
 
     def _process_all_masks(self, rcp: str) -> None:
-        """Process every .tif file found in folder_mask (one in test mode)."""
-        folder_path = Path(self.config["masks"]["folder_mask"])
+        """Process every .tif file found in placement_masks_dir (one in test mode)."""
+        folder_path = Path(self.config["paths"]["placement_masks_dir"])
         tif_files = sorted(
             list(folder_path.glob("*.tif")) + list(folder_path.glob("*.tiff"))
         )
-        testing = self.config.get("testing", {})
-        if testing.get("enabled", False):
+        if self.config.get("processing", {}).get("single_mask", False):
             tif_files = tif_files[:1]
-            logging.info(f"TEST MODE: processing only one mask: {tif_files[0].name if tif_files else 'none'}")
+            logging.info(f"single_mask=true: processing only {tif_files[0].name if tif_files else 'none'}")
         for tif_file in tif_files:
             mask_name = tif_file.stem
             gdf_placed, df_summary = self._process_mask(mask_name, str(tif_file))
@@ -611,15 +605,11 @@ class WindTurbinePlacement:
 
 def main():
     processor = WindTurbinePlacement()
-    mode = processor.config["processing"].get("mode", "full")
+    only_reshift = processor.config.get("processing", {}).get("only_reshift", False)
 
-    if mode == "reshift":
-        logging.info("Mode: reshift — re-applying pixel shift only")
-        testing = processor.config.get("testing", {})
-        if testing.get("enabled", False):
-            rcp_scenarios = [testing["rcp"]]
-        else:
-            rcp_scenarios = processor.config.get("rcps", {}).get("scenarios", ["rcp26"])
+    if only_reshift:
+        logging.info("only_reshift=true — re-applying pixel shift only")
+        rcp_scenarios = processor.config.get("processing", {}).get("scenarios", ["rcp26"])
 
         dx = processor.config["processing"].get("cf_pixel_shift_dx", 0)
         dy = processor.config["processing"].get("cf_pixel_shift_dy", 0)
@@ -631,7 +621,7 @@ def main():
                 mean_tif    = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}.tif")
                 shifted_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}_shifted.tif")
                 if not os.path.exists(mean_tif):
-                    logging.error(f"Mean TIF not found for {rcp}: {mean_tif} — run with mode=\"full\" first")
+                    logging.error(f"Mean TIF not found for {rcp}: {mean_tif} — run with only_reshift=false first")
                     continue
                 processor._apply_shift_to_tif(rcp, mean_tif, shifted_tif)
         logging.info("Reshift complete.")
