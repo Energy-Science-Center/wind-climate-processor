@@ -61,6 +61,16 @@ def _load_config(config_path: Path) -> dict:
         return tomllib.load(f)
 
 
+def _deep_merge(base: dict, overrides: dict) -> dict:
+    """Recursively merge overrides into base (in-place). Returns base."""
+    for k, v in overrides.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            _deep_merge(base[k], v)
+        else:
+            base[k] = v
+    return base
+
+
 # =============================================================================
 # Cost helpers  (identical to s2z_BIO2NexusE wind_node_nc_to_nexuse.py)
 # =============================================================================
@@ -443,9 +453,11 @@ def _process_single_nc(
 # Main
 # =============================================================================
 
-def main() -> None:
+def main(overrides: dict = None) -> None:
     config_path = Path(__file__).parent / "modules_playlist" / "wind_node_nc_to_nexus_csv.toml"
     config = _load_config(config_path)
+    if overrides:
+        _deep_merge(config, overrides)
 
     # --- NC folder ---
     paths_cfg = config.get("paths", {})
@@ -455,7 +467,15 @@ def main() -> None:
     nc_files = sorted(Path(nc_folder).glob("node_dict_*.nc"))
     if not nc_files:
         raise ValueError(f"No node_dict_*.nc files found in: {nc_folder}")
-    logging.info(f"Found {len(nc_files)} NC files")
+    allowed_masks = config.get("processing", {}).get("placement_masks")
+    if allowed_masks:
+        nc_files = [
+            f for f in nc_files
+            if any(f.stem.startswith(f"node_dict_{m}_") for m in allowed_masks)
+        ]
+        logging.info(f"placement_masks filter: {len(nc_files)} NC file(s) selected")
+    else:
+        logging.info(f"Found {len(nc_files)} NC files")
 
     # --- Output directory ---
     output_dir = paths_cfg.get("output_dir")
@@ -479,7 +499,7 @@ def main() -> None:
     # --- Cost configuration ---
     costs_cfg = config.get("costs", {})
     cost_data_dir = Path(costs_cfg.get("data_dir", "cost_data"))
-    cost_scenario = costs_cfg.get("scenario", DEFAULT_COST_SCENARIO)
+    cost_scenario = costs_cfg.get("cost_scenario", DEFAULT_COST_SCENARIO)
     cost_tech     = costs_cfg.get("technology", DEFAULT_COST_TECHNOLOGY)
     cost_size     = costs_cfg.get("size", DEFAULT_COST_SIZE)
     ic_lookup     = costs_cfg.get("ic_lookup", cost_tech)

@@ -81,6 +81,16 @@ def load_config(config_path: Optional[str] = None) -> Dict:
 
 DEFAULT_CONFIG = load_config()
 
+
+def _deep_merge(base: dict, overrides: dict) -> dict:
+    """Recursively merge overrides into base (in-place). Returns base."""
+    for k, v in overrides.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            _deep_merge(base[k], v)
+        else:
+            base[k] = v
+    return base
+
 _log_level = DEFAULT_CONFIG.get("module", {}).get("log_level", "INFO")
 logging.basicConfig(
     level=getattr(logging, _log_level),
@@ -133,7 +143,7 @@ class NodeDictClimate:
 
     def process(self) -> None:
         """Run the complete pipeline for all configured RCP scenarios."""
-        rcp_scenarios = self.config.get("rcps", {}).get("scenarios", ["rcp26"])
+        rcp_scenarios = self.config.get("processing", {}).get("scenarios", ["rcp26"])
 
         for rcp in rcp_scenarios:
             logging.info("=" * 70)
@@ -185,7 +195,15 @@ class NodeDictClimate:
             )
             return
 
-        logging.info(f"Found {len(geojson_files)} placement file(s) for {rcp}")
+        allowed_masks = self.config.get("processing", {}).get("placement_masks")
+        if allowed_masks:
+            geojson_files = [
+                f for f in geojson_files
+                if f.stem.replace("turbine_placement_", "") in allowed_masks
+            ]
+            logging.info(f"placement_masks filter: {len(geojson_files)} file(s) selected")
+        else:
+            logging.info(f"Found {len(geojson_files)} placement file(s) for {rcp}")
 
         year_map = YEAR_MAP[rcp]  # {zarr_year: nexus_year}
 
@@ -250,9 +268,10 @@ class NodeDictClimate:
             da = da.sel(lat=slice(lat_min, lat_max), lon=slice(lon_min, lon_max))
         logging.info(f"Shape after CH crop: {da.shape}")
 
-        # Pixel shift (same dx/dy as used in wind_turbine_placement to produce the placements)
-        dx = self.config["processing"].get("cf_pixel_shift_dx", 0)
-        dy = self.config["processing"].get("cf_pixel_shift_dy", 0)
+        # Pixel shift — must match the shift used in wind_turbine_placement for this RCP
+        _shift = self.config.get("pixel_shift", {}).get(rcp, {})
+        dx = _shift.get("dx", 0)
+        dy = _shift.get("dy", 0)
         if dx != 0 or dy != 0:
             da = self._apply_pixel_shift(da, dx_px=dx, dy_px=dy)
 
@@ -722,8 +741,10 @@ class NodeDictClimate:
 # Entry point
 # =============================================================================
 
-def main():
+def main(overrides: dict = None):
     processor = NodeDictClimate()
+    if overrides:
+        _deep_merge(processor.config, overrides)
     processor.process()
 
 

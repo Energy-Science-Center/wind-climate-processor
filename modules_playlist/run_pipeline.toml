@@ -1,0 +1,22 @@
+[run]
+wind_turbine_placement = true
+wind_node_nc           = true
+export_nexuse_files    = false
+
+[processing]
+# scenarios       = ["rcp26"]   # uncomment to override RCPs across all modules
+single_mask = false              # true = process only the first mask
+
+# placement_masks: Leave commented out to run all masks found in the folder.
+# Mask folder (using from wind_turbine_placement): 
+#   H:/repos/nexus-e-framework/.../EPSG_4326_combined_masks/
+# Use the file stem (no extension, no path), e.g.:
+#   placement_masks = ["combined_mask_2030", "combined_mask_highWind"]
+#   wind_turbine_placement : reads  <name>.tif
+
+# placement_masks = ["mask_A", "mask_B"]
+
+[paths]
+voronoi_shp  = "H:/repos/s2z_BIO2NexusE/data/1_input/switzerland/Voronoi Polygones - nodes/Voronoi Polygon - nodes.shp"
+gensTemplate = "H:/repos/s2z_BIO2NexusE/data/1_input/nexuse/gensTemplate.csv"
+node_codes   = "H:/repos/s2z_BIO2NexusE/data/1_input/nexuse/nodeCodes_voronoi_StrategicGrid2040.xlsx"

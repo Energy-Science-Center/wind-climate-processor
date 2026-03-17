@@ -69,6 +69,16 @@ def load_config(config_path: Optional[str] = None) -> Dict:
 
 DEFAULT_CONFIG = load_config()
 
+
+def _deep_merge(base: dict, overrides: dict) -> dict:
+    """Recursively merge overrides into base (in-place). Returns base."""
+    for k, v in overrides.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            _deep_merge(base[k], v)
+        else:
+            base[k] = v
+    return base
+
 _log_level = DEFAULT_CONFIG.get("module", {}).get("log_level", "INFO")
 logging.basicConfig(
     level=getattr(logging, _log_level),
@@ -302,8 +312,9 @@ class WindTurbinePlacement:
 
     def _apply_shift_to_tif(self, rcp: str, mean_tif_path: str, shifted_tif_path: str) -> None:
         """Read the unshifted mean TIF, apply pixel shift, save as shifted TIF."""
-        dx = self.config["processing"].get("cf_pixel_shift_dx", 0)
-        dy = self.config["processing"].get("cf_pixel_shift_dy", 0)
+        _shift = self.config.get("pixel_shift", {}).get(rcp, {})
+        dx = _shift.get("dx", 0)
+        dy = _shift.get("dy", 0)
         logging.info(f"Applying pixel shift (dx={dx:+d}, dy={dy:+d}) to {mean_tif_path}")
         da = rxr.open_rasterio(mean_tif_path, masked=True).squeeze("band", drop=True)
         if da.rio.crs is None:
@@ -331,8 +342,9 @@ class WindTurbinePlacement:
             logging.info(f"Mean TIF not found for {rcp} — computing from zarr (slow)...")
             self._compute_climate_cf_mean_tif(rcp, mean_tif)
 
-        dx = self.config["processing"].get("cf_pixel_shift_dx", 0)
-        dy = self.config["processing"].get("cf_pixel_shift_dy", 0)
+        _shift = self.config.get("pixel_shift", {}).get(rcp, {})
+        dx = _shift.get("dx", 0)
+        dy = _shift.get("dy", 0)
         if dx == 0 and dy == 0:
             logging.info(f"No pixel shift configured — using unshifted CF TIF: {mean_tif}")
             return mean_tif
@@ -420,7 +432,11 @@ class WindTurbinePlacement:
         tif_files = sorted(
             list(folder_path.glob("*.tif")) + list(folder_path.glob("*.tiff"))
         )
-        if self.config.get("processing", {}).get("single_mask", False):
+        allowed_masks = self.config.get("processing", {}).get("placement_masks")
+        if allowed_masks:
+            tif_files = [f for f in tif_files if f.stem in allowed_masks]
+            logging.info(f"placement_masks filter: {len(tif_files)} mask(s) selected")
+        elif self.config.get("processing", {}).get("single_mask", False):
             tif_files = tif_files[:1]
             logging.info(f"single_mask=true: processing only {tif_files[0].name if tif_files else 'none'}")
         for tif_file in tif_files:
@@ -603,16 +619,19 @@ class WindTurbinePlacement:
 # Entry points
 # =============================================================================
 
-def main():
+def main(overrides: dict = None):
     processor = WindTurbinePlacement()
+    if overrides:
+        _deep_merge(processor.config, overrides)
     only_reshift = processor.config.get("processing", {}).get("only_reshift", False)
 
     if only_reshift:
         logging.info("only_reshift=true — re-applying pixel shift only")
         rcp_scenarios = processor.config.get("processing", {}).get("scenarios", ["rcp26"])
 
-        dx = processor.config["processing"].get("cf_pixel_shift_dx", 0)
-        dy = processor.config["processing"].get("cf_pixel_shift_dy", 0)
+        _shift = processor.config.get("pixel_shift", {}).get(rcp, {})
+        dx = _shift.get("dx", 0)
+        dy = _shift.get("dy", 0)
         if dx == 0 and dy == 0:
             logging.info("No pixel shift configured (dx=0, dy=0) — reshift skipped.")
         else:

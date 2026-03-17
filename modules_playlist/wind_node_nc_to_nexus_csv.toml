@@ -20,4 +20,4 @@ output_dir             = "data/3_final_files/nexuse/wind"
 [costs]
 # Cost data CSVs 
 data_dir = "H:/repos/s2z_BIO2NexusE/modules/wind/cost_data"
-scenario = "Reference"   # Low | Reference | High
+cost_scenario = "Reference"   # Low | Reference | High
