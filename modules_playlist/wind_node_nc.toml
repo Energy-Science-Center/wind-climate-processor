@@ -24,15 +24,18 @@ output_dir     = "data/3_final_files/wind/wind_node_nc"
 validation_dir = "data/2_intermediate_files/wind/node_nc_validation"
 
 [processing]
-create_summary    = true
-cf_pixel_shift_dx =  5   # positive = east
-cf_pixel_shift_dy =  0   # positive = north
-# RCP 8.5 -> no shift!!
-# RCP 2.6 -> cf_pixel_shift_dx = 5, cf_pixel_shift_dy = 0
+scenarios      = ["rcp26"]
+create_summary = true
 
-[rcps]
-scenarios = ["rcp26"]
+# Pixel shift per RCP — positive = east/north
+[pixel_shift.rcp26]
+dx = 5
+dy = 0
 
-# Year mapping: zarr_year → nexus_year
-# rcp26 available zarr years: 2030, 2039, 2050  →  Nexus-E years: 2030, 2040, 2050
-# rcp85 available zarr years: 2030, 2042, 2048  →  Nexus-E years: 2030, 2040, 2050
+[pixel_shift.rcp85]
+dx = 0
+dy = 0
+
+# Year mapping (defined in wind_node_nc.py as YEAR_MAP constant):
+# rcp26: zarr years 2030, 2039, 2050  →  Nexus-E years 2030, 2040, 2050
+# rcp85: zarr years 2030, 2042, 2048  →  Nexus-E years 2030, 2040, 2050
