@@ -72,6 +72,62 @@ def _deep_merge(base: dict, overrides: dict) -> dict:
 
 
 # =============================================================================
+# Strgrid path resolver
+# =============================================================================
+
+def _resolve_strgrid_paths(config: dict) -> None:
+    """
+    Resolve node_codes (and voronoi_shp) from strgrid_dir + strgrid version,
+    and inject them into config["paths"] in-place.
+
+    Expected folder layout under strgrid_dir:
+        strgird{year}/
+            nodeCodes_strgrid{year}.xlsx
+            strgird{year}_shp/
+                *.shp
+
+    processing.strgrid must be "strgrid2017" or "strgrid2040".
+    """
+    strgrid = config.get("processing", {}).get("strgrid")
+    if not strgrid:
+        return
+
+    strgrid_dir = config.get("paths", {}).get("strgrid_dir")
+    if not strgrid_dir:
+        raise ValueError(
+            "processing.strgrid is set but paths.strgrid_dir is missing in config"
+        )
+
+    year = strgrid.replace("strgrid", "")           # "2017" or "2040"
+    subfolder  = Path(strgrid_dir) / f"strgird{year}"
+    shp_folder = subfolder / f"strgird{year}_shp"
+    node_codes = subfolder / f"nodeCodes_strgrid{year}.xlsx"
+
+    # Voronoi shapefile
+    shp_files = list(shp_folder.glob("*.shp")) if shp_folder.exists() else []
+    if not shp_files:
+        raise FileNotFoundError(
+            f"Voronoi shapefile not found for strgrid='{strgrid}'.\n"
+            f"  Looked in:        {shp_folder}\n"
+            f"  Expected pattern: *.shp"
+        )
+
+    # nodeCodes
+    if not node_codes.exists():
+        raise FileNotFoundError(
+            f"nodeCodes file not found for strgrid='{strgrid}'.\n"
+            f"  Looked in:      {subfolder}\n"
+            f"  Expected name:  nodeCodes_strgrid{year}.xlsx"
+        )
+
+    config.setdefault("paths", {})
+    config["paths"]["voronoi_shp"] = str(shp_files[0])
+    config["paths"]["node_codes"]  = str(node_codes)
+    logging.info(f"strgrid='{strgrid}': voronoi_shp → {shp_files[0].name}")
+    logging.info(f"strgrid='{strgrid}': node_codes  → {node_codes.name}")
+
+
+# =============================================================================
 # Cost helpers  (identical to s2z_BIO2NexusE wind_node_nc_to_nexuse.py)
 # =============================================================================
 
@@ -458,6 +514,7 @@ def main(overrides: dict = None) -> None:
     config = _load_config(config_path)
     if overrides:
         _deep_merge(config, overrides)
+    _resolve_strgrid_paths(config)
 
     # --- NC folder ---
     paths_cfg = config.get("paths", {})

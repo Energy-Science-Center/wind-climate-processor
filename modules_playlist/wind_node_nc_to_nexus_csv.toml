@@ -11,11 +11,14 @@ nc_folder              = "data/3_final_files/wind/wind_node_nc"
 # Generator template row (CSV, same format as BIO2NexusE gensTemplate)
 gensTemplate           = "H:/repos/s2z_BIO2NexusE/data/1_input/nexuse/gensTemplate.csv"
 # Node codes lookup (Excel, Sheet1, same format as BIO2NexusE)
-node_codes             = "H:/repos/s2z_BIO2NexusE/data/1_input/nexuse/nodeCodes_voronoi_StrategicGrid2040.xlsx"
+strgrid_dir            = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/strgrid"
 
 # --- outputs ---
 # One sub-folder per NC file is created: output_dir/{nc_stem}/profiles.csv + gens.csv
 output_dir             = "data/3_final_files/nexuse/wind"
+
+[processing]
+strgrid = "strgrid2040"   # options: strgrid2017 | strgrid2040
 
 [costs]
 # Cost data CSVs 

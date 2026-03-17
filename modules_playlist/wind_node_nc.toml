@@ -17,7 +17,7 @@ wind_topo_mask = "data/1_inputs/historical/historical/WindTopo_windspeed_100m_re
 climate_cf_mean_tif_dir = "data/2_intermediate_files/wind/climate_cf_mean"
 
 # Voronoi node polygons — used to assign turbines to Nexus-E nodes
-voronoi_shp = "H:/repos/s2z_BIO2NexusE/data/1_input/switzerland/Voronoi Polygones - nodes/Voronoi Polygon - nodes.shp"
+strgrid_dir = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/strgrid"
 
 # Output directories
 output_dir     = "data/3_final_files/wind/wind_node_nc"
@@ -25,6 +25,7 @@ validation_dir = "data/2_intermediate_files/wind/node_nc_validation"
 
 [processing]
 scenarios      = ["rcp26"]
+strgrid        = "strgrid2040"   # options: strgrid2017 | strgrid2040
 create_summary = true
 
 # Pixel shift per RCP — positive = east/north
