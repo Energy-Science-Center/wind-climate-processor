@@ -18,6 +18,9 @@ output_validation_dir = "data/2_intermediate_files/wind/turbine_placement/valida
 # Municipality shapefile (same as BIO2NexusE)
 gdf_municipalities = "H:/repos/s2z_BIO2NexusE/data/1_input/switzerland/municipality_js/municipality_js.shp"
 
+# Voronoi node polygons — used to assign turbines to Nexus-E nodes
+voronoi_shp = "H:/repos/s2z_BIO2NexusE/data/1_input/switzerland/Voronoi Polygones - nodes/Voronoi Polygon - nodes.shp"
+
 # WindTopo mask TIF — pixels with no data here are excluded from turbine placement
 wind_topo_mask = "data/1_inputs/historical/historical/WindTopo_windspeed_100m_res5x/CH_OREES_mask_2016_1h_quarterPx_2016010100_2016010105_vel_resX5_wt_100.tif"
 
@@ -38,6 +41,9 @@ log_level            = "INFO"
 # CF: 5 pixels east worked well to align with the historic WindTopo grid.
 cf_pixel_shift_dx    =  5   # positive = east
 cf_pixel_shift_dy    =  0   # positive = north
+# RCP 8.5 -> no shift!!
+# RCP 2.6 -> cf_pixel_shift_dx    =  5, cf_pixel_shift_dy    =  0  
+
 
 [rcps]
 scenarios    = ["rcp26"]

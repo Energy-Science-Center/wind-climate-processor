@@ -98,6 +98,7 @@ class WindTurbinePlacement:
     def __init__(self, config_path: Optional[str] = None):
         self.config = load_config(config_path) if config_path else DEFAULT_CONFIG
         self.gdf_municipalities: Optional[gpd.GeoDataFrame] = None
+        self.gdf_voronoi: Optional[gpd.GeoDataFrame] = None
         self.wind_raster: Optional[xr.DataArray] = None
         self.windtopo_valid_mask: Optional[xr.DataArray] = None
         self.all_gdfs: List[gpd.GeoDataFrame] = []
@@ -114,6 +115,7 @@ class WindTurbinePlacement:
             rcp_scenarios = self.config.get("rcps", {}).get("scenarios", ["rcp26"])
 
         self._load_municipalities()
+        self._load_voronoi()
         self._validate_mask_configuration()
         self._load_windtopo_data_mask()
 
@@ -149,6 +151,11 @@ class WindTurbinePlacement:
         gdf_path = self.config["paths"]["gdf_municipalities"]
         self.gdf_municipalities = gpd.read_file(gdf_path)
         logging.info(f"Loaded {len(self.gdf_municipalities)} municipalities")
+
+    def _load_voronoi(self) -> None:
+        voronoi_path = self.config["paths"]["voronoi_shp"]
+        self.gdf_voronoi = gpd.read_file(voronoi_path)
+        logging.info(f"Loaded {len(self.gdf_voronoi)} Voronoi node polygons")
 
     def _validate_mask_configuration(self) -> None:
         folder_mask = self.config.get("masks", {}).get("folder_mask")
@@ -312,14 +319,14 @@ class WindTurbinePlacement:
 
     def _get_or_prepare_climate_cf_tif(self, rcp: str) -> str:
         """
-        Return path to the shifted per-RCP mean CF TIF.
+        Return path to the per-RCP mean CF TIF to use for turbine placement.
 
         Two-stage cache:
-          1. climate_cf_mean_{rcp}.tif       — raw temporal mean (slow to compute)
+          1. climate_cf_mean_{rcp}.tif         — raw temporal mean (slow to compute)
           2. climate_cf_mean_{rcp}_shifted.tif — pixel-shifted copy (fast)
 
-        Set processing.force_reshift = true in the config to re-apply the shift
-        from the existing mean TIF without recomputing the mean from zarr.
+        When both cf_pixel_shift_dx and cf_pixel_shift_dy are 0 the unshifted
+        mean TIF is returned directly and no shifted copy is created.
         """
         cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
         mean_tif    = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}.tif")
@@ -328,6 +335,12 @@ class WindTurbinePlacement:
         if not os.path.exists(mean_tif):
             logging.info(f"Mean TIF not found for {rcp} — computing from zarr (slow)...")
             self._compute_climate_cf_mean_tif(rcp, mean_tif)
+
+        dx = self.config["processing"].get("cf_pixel_shift_dx", 0)
+        dy = self.config["processing"].get("cf_pixel_shift_dy", 0)
+        if dx == 0 and dy == 0:
+            logging.info(f"No pixel shift configured — using unshifted CF TIF: {mean_tif}")
+            return mean_tif
 
         if not os.path.exists(shifted_tif):
             self._apply_shift_to_tif(rcp, mean_tif, shifted_tif)
@@ -518,8 +531,10 @@ class WindTurbinePlacement:
     def _validate_placement(
         self, gdf_placed: gpd.GeoDataFrame, mask_name: str
     ) -> Tuple[gpd.GeoDataFrame, pd.DataFrame]:
-        """Spatial-join turbines to municipalities and compute summary stats."""
-        gdf_muni = self.gdf_municipalities.to_crs(self.wind_raster.rio.crs)
+        """Spatial-join turbines to municipalities and Voronoi nodes, compute summary stats."""
+        turbine_crs = self.wind_raster.rio.crs
+
+        gdf_muni = self.gdf_municipalities.to_crs(turbine_crs)
         gdf_placed = gpd.sjoin(
             gdf_placed,
             gdf_muni[["NAME", "geometry"]],
@@ -527,6 +542,21 @@ class WindTurbinePlacement:
             predicate="within",
         )
         gdf_placed.rename(columns={"NAME": "municipality"}, inplace=True)
+        gdf_placed.drop(columns=["index_right"], errors="ignore", inplace=True)
+
+        # Assign Nexus-E node_id via Voronoi polygons
+        gdf_voronoi = self.gdf_voronoi.to_crs(turbine_crs)
+        gdf_placed = gpd.sjoin(
+            gdf_placed,
+            gdf_voronoi[["node_id", "geometry"]],
+            how="left",
+            predicate="within",
+        )
+        gdf_placed.drop(columns=["index_right"], errors="ignore", inplace=True)
+        n_missing = gdf_placed["node_id"].isna().sum()
+        if n_missing:
+            logging.warning(f"{n_missing} turbines not assigned to any Voronoi node")
+
         gdf_placed["mask"] = mask_name
 
         df_summary = (
@@ -591,14 +621,19 @@ def main():
         else:
             rcp_scenarios = processor.config.get("rcps", {}).get("scenarios", ["rcp26"])
 
-        cf_mean_dir = processor.config["paths"]["climate_cf_mean_tif_dir"]
-        for rcp in rcp_scenarios:
-            mean_tif    = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}.tif")
-            shifted_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}_shifted.tif")
-            if not os.path.exists(mean_tif):
-                logging.error(f"Mean TIF not found for {rcp}: {mean_tif} — run with mode=\"full\" first")
-                continue
-            processor._apply_shift_to_tif(rcp, mean_tif, shifted_tif)
+        dx = processor.config["processing"].get("cf_pixel_shift_dx", 0)
+        dy = processor.config["processing"].get("cf_pixel_shift_dy", 0)
+        if dx == 0 and dy == 0:
+            logging.info("No pixel shift configured (dx=0, dy=0) — reshift skipped.")
+        else:
+            cf_mean_dir = processor.config["paths"]["climate_cf_mean_tif_dir"]
+            for rcp in rcp_scenarios:
+                mean_tif    = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}.tif")
+                shifted_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}_shifted.tif")
+                if not os.path.exists(mean_tif):
+                    logging.error(f"Mean TIF not found for {rcp}: {mean_tif} — run with mode=\"full\" first")
+                    continue
+                processor._apply_shift_to_tif(rcp, mean_tif, shifted_tif)
         logging.info("Reshift complete.")
     else:
         processor.process()

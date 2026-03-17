@@ -27,7 +27,7 @@ Data flow (per RCP, per placement GeoJSON):
 6. For each year pair (zarr_year, nexus_year) in YEAR_MAP[rcp]:
    a. Select zarr year slice, strip leap day if present → 8760h profiles.
    b. Extract profiles for all unique cells at once, distribute to turbines.
-   c. Group by (node, cf_bin), compute capacity-weighted mean profile.
+   c. Group by (node_id, cf_bin), compute mean profile per group.
    d. Save as NetCDF: node_dict_{placement_name}_{rcp}_{nexus_year}.nc
    e. Save per-year validation Excel.
 7. Optionally create an Excel summary across all output NC files.
@@ -99,8 +99,8 @@ class NodeDictClimate:
     - Each turbine is assigned to its nearest zarr grid cell.
     - Turbines are binned by annual mean CF.
     - For each year in YEAR_MAP, 8760h hourly profiles are extracted and
-      averaged per CF bin across all turbines.
-    - Output is saved as NetCDF with dims (time, bin).
+      averaged per (node_id, CF bin) group.
+    - Output is saved as NetCDF with dims (node, time, bin).
 
     Example:
         >>> processor = NodeDictClimate()
@@ -208,10 +208,10 @@ class NodeDictClimate:
                     da, zarr_year, cell_indices, flat_lats, flat_lons
                 )
 
-                cf_bin_dict = self._aggregate_by_cf_bin(turbine_records, cf_bins)
+                node_cf_bin_dict = self._aggregate_by_node_cf_bin(turbine_records, cf_bins)
 
                 output_name = f"{placement_name}_{rcp}_{nexus_year}"
-                self._save_node_dict_netcdf(cf_bin_dict, output_name)
+                self._save_node_dict_netcdf(node_cf_bin_dict, output_name)
                 self._save_validation_report(output_name, mean_cf, cf_bins)
 
             logging.info(f"Completed: {placement_name}")
@@ -280,10 +280,25 @@ class NodeDictClimate:
         )
 
     def _load_turbine_placements(self, geojson_path: str) -> None:
-        """Load placement GeoJSON and ensure EPSG:4326."""
+        """Load placement GeoJSON, ensure EPSG:4326, assign node_id via Voronoi if missing."""
         self.turbine_placements = gpd.read_file(geojson_path)
         if self.turbine_placements.crs.to_string() != "EPSG:4326":
             self.turbine_placements = self.turbine_placements.to_crs("EPSG:4326")
+
+        if "node_id" not in self.turbine_placements.columns:
+            logging.info("No node_id in GeoJSON — assigning via Voronoi sjoin")
+            voronoi_path = self.config["paths"]["voronoi_shp"]
+            gdf_voronoi = gpd.read_file(voronoi_path).to_crs("EPSG:4326")
+            self.turbine_placements = gpd.sjoin(
+                self.turbine_placements,
+                gdf_voronoi[["node_id", "geometry"]],
+                how="left",
+                predicate="within",
+            ).drop(columns=["index_right"], errors="ignore")
+            n_missing = self.turbine_placements["node_id"].isna().sum()
+            if n_missing:
+                logging.warning(f"{n_missing} turbines not assigned to any node — will be skipped")
+
         logging.info(
             f"Loaded {len(self.turbine_placements)} turbines from {Path(geojson_path).name}"
         )
@@ -392,7 +407,11 @@ class NodeDictClimate:
         records = []
         for i, row in enumerate(self.turbine_placements.itertuples(index=True)):
             profile = profiles_matrix[inverse[i]].astype(float)  # (8760,)
-            records.append({"turbine_id": row.Index, "profile": profile})
+            records.append({
+                "turbine_id": row.Index,
+                "profile":    profile,
+                "node_id":    getattr(row, "node_id", None),
+            })
 
         logging.info(f"Extracted {len(records)} turbine profiles for zarr year {zarr_year}")
         return records
@@ -401,82 +420,93 @@ class NodeDictClimate:
     # CF-bin aggregation
     # =========================================================================
 
-    def _aggregate_by_cf_bin(
+    def _aggregate_by_node_cf_bin(
         self,
         turbine_records: List[Dict],
         cf_bins: pd.Categorical,
     ) -> Dict:
         """
-        Group turbines by cf_bin and compute mean hourly profile + summary stats.
+        Group turbines by (node_id, cf_bin) and compute mean hourly profile + summary stats.
 
         Returns:
-            {cf_bin: {N, P, CF_mean, E_ann, hourly_profile}}
+            {(node_id, cf_bin): {N, P, CF_mean, E_ann, hourly_profile}}
         """
-        grouped: Dict[str, List[np.ndarray]] = defaultdict(list)
+        grouped: Dict[tuple, List[np.ndarray]] = defaultdict(list)
 
         for i, record in enumerate(turbine_records):
-            cf_bin = cf_bins.iloc[i]
-            if pd.isna(cf_bin):
+            cf_bin  = cf_bins[i]
+            node_id = record.get("node_id")
+            if pd.isna(cf_bin) or node_id is None or (isinstance(node_id, float) and np.isnan(node_id)):
                 continue
-            grouped[str(cf_bin)].append(record["profile"])
+            grouped[(str(node_id), str(cf_bin))].append(record["profile"])
 
-        cf_bin_dict = {}
-        for cf_bin, profiles in grouped.items():
+        result = {}
+        for (node_id, cf_bin), profiles in grouped.items():
             n = len(profiles)
-            profiles_arr = np.array(profiles)        # (N, 8760)
+            profiles_arr   = np.array(profiles)        # (N, 8760)
             hourly_profile = np.mean(profiles_arr, axis=0)
-            cf_mean = float(np.mean(hourly_profile))
-            total_P = n * self.turbine_capacity_mw
-            E_ann = float(np.sum(hourly_profile) * total_P / 1e3)  # GWh
+            cf_mean        = float(np.mean(hourly_profile))
+            total_P        = n * self.turbine_capacity_mw
+            E_ann          = float(np.sum(hourly_profile) * total_P / 1e3)  # GWh
 
-            cf_bin_dict[cf_bin] = {
-                "N": float(n),
-                "P": total_P,
-                "CF_mean": cf_mean,
-                "E_ann": E_ann,
+            result[(node_id, cf_bin)] = {
+                "N":              float(n),
+                "P":              total_P,
+                "CF_mean":        cf_mean,
+                "E_ann":          E_ann,
                 "hourly_profile": hourly_profile,
             }
 
-        logging.info(f"Aggregated {len(turbine_records)} turbines into {len(cf_bin_dict)} CF bins")
-        return cf_bin_dict
+        n_nodes = len(set(k[0] for k in result))
+        logging.info(
+            f"Aggregated {len(turbine_records)} turbines into {len(result)} (node, bin) groups "
+            f"across {n_nodes} nodes"
+        )
+        return result
 
     # =========================================================================
     # NetCDF output  (identical format to s2z_BIO2NexusE wind_node_nc.py)
     # =========================================================================
 
-    def _save_node_dict_netcdf(self, cf_bin_dict: Dict, placement_name: str) -> None:
-        """Save CF-bin aggregated data to NetCDF. Dims: (bin,) and (time, bin)."""
+    def _save_node_dict_netcdf(self, node_cf_bin_dict: Dict, placement_name: str) -> None:
+        """Save node/CF-bin aggregated data to NetCDF. Dims: (node, bin) and (node, time, bin)."""
         output_dir = self.config["paths"]["output_dir"]
         os.makedirs(output_dir, exist_ok=True)
         nc_path = os.path.join(output_dir, f"node_dict_{placement_name}.nc")
 
         cf_bin_to_idx = {label: i for i, label in enumerate(self.cf_bin_labels)}
 
-        N_arr    = np.full(self.n_bins, np.nan)
-        P_arr    = np.full(self.n_bins, np.nan)
-        CF_arr   = np.full(self.n_bins, np.nan)
-        E_arr    = np.full(self.n_bins, np.nan)
-        prof_arr = np.full((self.n_hours, self.n_bins), np.nan)
+        node_ids   = sorted(set(k[0] for k in node_cf_bin_dict.keys()))
+        node_to_idx = {nid: i for i, nid in enumerate(node_ids)}
+        n_nodes     = len(node_ids)
 
-        for cf_bin, m in cf_bin_dict.items():
+        N_arr    = np.full((n_nodes, self.n_bins), np.nan)
+        P_arr    = np.full((n_nodes, self.n_bins), np.nan)
+        CF_arr   = np.full((n_nodes, self.n_bins), np.nan)
+        E_arr    = np.full((n_nodes, self.n_bins), np.nan)
+        prof_arr = np.full((n_nodes, self.n_hours, self.n_bins), np.nan)
+
+        for (node_id, cf_bin), m in node_cf_bin_dict.items():
+            ni = node_to_idx[node_id]
             bi = cf_bin_to_idx.get(cf_bin)
             if bi is None:
                 continue
-            N_arr[bi]       = m["N"]
-            P_arr[bi]       = m["P"]
-            CF_arr[bi]      = m["CF_mean"]
-            E_arr[bi]       = m["E_ann"]
-            prof_arr[:, bi] = m["hourly_profile"]
+            N_arr[ni, bi]       = m["N"]
+            P_arr[ni, bi]       = m["P"]
+            CF_arr[ni, bi]      = m["CF_mean"]
+            E_arr[ni, bi]       = m["E_ann"]
+            prof_arr[ni, :, bi] = m["hourly_profile"]
 
         ds = xr.Dataset(
             data_vars={
-                "N":              (["bin"], N_arr),
-                "P":              (["bin"], P_arr),
-                "CF_mean":        (["bin"], CF_arr),
-                "E_ann":          (["bin"], E_arr),
-                "hourly_profile": (["time", "bin"], prof_arr),
+                "N":              (["node", "bin"], N_arr),
+                "P":              (["node", "bin"], P_arr),
+                "CF_mean":        (["node", "bin"], CF_arr),
+                "E_ann":          (["node", "bin"], E_arr),
+                "hourly_profile": (["node", "time", "bin"], prof_arr),
             },
             coords={
+                "node": node_ids,
                 "bin":  np.arange(self.n_bins),
                 "time": np.arange(self.n_hours),
             },
@@ -485,7 +515,7 @@ class NodeDictClimate:
         ds.attrs.update(
             {
                 "title":              "Wind energy data by CF bin (climate scenarios)",
-                "description":        "Aggregated wind energy profiles and metrics per CF bin",
+                "description":        "Aggregated wind energy profiles and metrics per node and CF bin",
                 "placement_name":     placement_name,
                 "created":            pd.Timestamp.now().isoformat(),
                 "source":             "wind_node_nc_climate",
@@ -527,13 +557,14 @@ class NodeDictClimate:
         df_turbines = pd.DataFrame(
             {
                 "turbine_id": self.turbine_placements.index,
+                "node_id":    self.turbine_placements["node_id"].values if "node_id" in self.turbine_placements.columns else np.nan,
                 "cf_mean":    mean_cf,
                 "cf_bin":     cf_bins.astype(str),
             }
         )
 
         df_summary = (
-            df_turbines.groupby("cf_bin")
+            df_turbines.groupby(["node_id", "cf_bin"])
             .agg(N=("turbine_id", "count"), cf_mean=("cf_mean", "mean"))
             .reset_index()
         )
@@ -569,22 +600,24 @@ class NodeDictClimate:
             placement_name = nc_file.stem.replace("node_dict_", "")
             ds = xr.open_dataset(nc_file)
 
-            for bi in range(self.n_bins):
-                cf_label = self.cf_bin_display_labels[bi]
-                N_total = float(ds["N"].isel(bin=bi).values)
-                P_total = float(ds["P"].isel(bin=bi).values)
-                CF_w    = float(ds["CF_mean"].isel(bin=bi).values)
-                E_total = float(ds["E_ann"].isel(bin=bi).values) / 1000  # GWh → TWh
-                rows.append(
-                    {
-                        "dataset":    placement_name,
-                        "cf_range":   cf_label,
-                        "N":          N_total,
-                        "P_MW":       P_total,
-                        "E_ann_TWh":  round(E_total, 2),
-                        "CF_mean":    round(CF_w, 4) if not np.isnan(CF_w) else np.nan,
-                    }
-                )
+            for node_id in ds.coords["node"].values:
+                for bi in range(self.n_bins):
+                    cf_label = self.cf_bin_display_labels[bi]
+                    N_total = float(ds["N"].sel(node=node_id, bin=bi).values)
+                    P_total = float(ds["P"].sel(node=node_id, bin=bi).values)
+                    CF_w    = float(ds["CF_mean"].sel(node=node_id, bin=bi).values)
+                    E_total = float(ds["E_ann"].sel(node=node_id, bin=bi).values) / 1000  # GWh → TWh
+                    rows.append(
+                        {
+                            "dataset":    placement_name,
+                            "node_id":    node_id,
+                            "cf_range":   cf_label,
+                            "N":          N_total,
+                            "P_MW":       P_total,
+                            "E_ann_TWh":  round(E_total, 2),
+                            "CF_mean":    round(CF_w, 4) if not np.isnan(CF_w) else np.nan,
+                        }
+                    )
             ds.close()
 
         df = pd.DataFrame(rows)
