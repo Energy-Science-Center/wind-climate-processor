@@ -40,6 +40,7 @@ import pandas as pd
 import geopandas as gpd
 import xarray as xr
 import rioxarray as rxr
+from rasterio.enums import Resampling
 from pathlib import Path
 from pyproj import Transformer
 from shapely.geometry import Point
@@ -190,6 +191,7 @@ class WindTurbinePlacement:
 
             self._create_output_directories(rcp)
             cf_tif_path = self._get_or_prepare_climate_cf_tif(rcp)
+            cf_tif_path = self._get_or_prepare_resampled_cf_tif(rcp, cf_tif_path)
             self.wind_raster = self._load_wind_raster(cf_tif_path)
             self._process_all_masks(rcp)
             self._save_combined_validation(rcp)
@@ -378,6 +380,58 @@ class WindTurbinePlacement:
         da_shifted = self._apply_pixel_shift(da, dx_px=dx, dy_px=dy)
         da_shifted.rio.to_raster(shifted_tif_path)
         logging.info(f"Saved (shifted): {shifted_tif_path}")
+
+    def _get_or_prepare_resampled_cf_tif(self, rcp: str, shifted_tif_path: str) -> str:
+        """
+        Optionally resample the shifted CF TIF to the resolution of the placement masks.
+
+        Controlled by processing.resample_to_mask_resolution in the TOML.
+        When disabled (default) the shifted TIF path is returned unchanged.
+
+        The resampled TIF is cached as climate_cf_mean_{rcp}_shifted_resampled.tif.
+        It is regenerated when only_reshift=True (because the shifted TIF was just
+        re-created) or when the file does not yet exist.
+        """
+        if not self.config.get("processing", {}).get("resample_to_mask_resolution", False):
+            return shifted_tif_path
+
+        cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
+        resampled_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}_shifted_resampled.tif")
+
+        only_reshift = self.config.get("processing", {}).get("only_reshift", False)
+        if os.path.exists(resampled_tif) and not only_reshift:
+            logging.info(f"Using existing resampled CF TIF: {resampled_tif}")
+            return resampled_tif
+
+        # Pick any placement mask as resolution reference (all share the same grid)
+        placement_masks_dir = self.config["paths"]["placement_masks_dir"]
+        ref_paths = list(Path(placement_masks_dir).glob("*.tif")) + list(
+            Path(placement_masks_dir).glob("*.tiff")
+        )
+        if not ref_paths:
+            logging.warning("No placement mask found for resolution reference — skipping resample")
+            return shifted_tif_path
+
+        ref_path = ref_paths[0]
+        logging.info(f"Resampling shifted CF TIF to placement mask resolution (ref: {ref_path.name})")
+
+        ref_mask = rxr.open_rasterio(str(ref_path), masked=True).squeeze("band", drop=True)
+        if ref_mask.rio.crs is None:
+            ref_mask = ref_mask.rio.write_crs("EPSG:4326")
+        elif ref_mask.rio.crs.to_epsg() != 4326:
+            ref_mask = ref_mask.rio.reproject("EPSG:4326")
+
+        da_shifted = rxr.open_rasterio(shifted_tif_path, masked=True).squeeze("band", drop=True)
+        if da_shifted.rio.crs is None:
+            da_shifted = da_shifted.rio.write_crs("EPSG:4326")
+
+        da_resampled = da_shifted.rio.reproject_match(ref_mask, resampling=Resampling.bilinear)
+        da_resampled.rio.to_raster(resampled_tif)
+        logging.info(
+            f"Saved resampled CF TIF: {resampled_tif}  "
+            f"(resolution: {da_resampled.rio.resolution()})"
+        )
+        return resampled_tif
 
     def _get_or_prepare_climate_cf_tif(self, rcp: str) -> str:
         """
