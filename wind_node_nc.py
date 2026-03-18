@@ -55,14 +55,20 @@ except ModuleNotFoundError:
 
 
 # =============================================================================
-# Year mapping: zarr_year → nexus_year
-# (TOML does not support integer keys, so this is kept as a Python constant)
+# Year mapping: nexus_year → zarr_year
+# Maps each Nexus-E scenario year to the zarr year whose data to use.
+# Can be overridden per RCP via [year_source_override.<rcp>] in run_pipeline.toml.
+# (TOML does not support integer keys, so the base map is kept as a Python constant)
 # =============================================================================
 
 YEAR_MAP: Dict[str, Dict[int, int]] = {
-    "rcp26": {2030: 2030, 2039: 2040, 2050: 2050},
-    "rcp85": {2030: 2030, 2042: 2040, 2048: 2050},
+    "rcp26": {2030: 2030, 2040: 2039, 2050: 2050},  # nexus_year → zarr_year
+    "rcp85": {2030: 2030, 2040: 2042, 2050: 2048},
 }
+
+# Set True to log warnings for turbines/cells with all-NaN profiles.
+# Adds a small overhead (np.all over the profile matrix) — disable for production runs.
+DIAGNOSE_MISSING_PROFILES: bool = True
 
 
 # =============================================================================
@@ -261,7 +267,19 @@ class NodeDictClimate:
         else:
             logging.info(f"Found {len(geojson_files)} placement file(s) for {rcp}")
 
-        year_map = YEAR_MAP[rcp]  # {zarr_year: nexus_year}
+        year_map = dict(YEAR_MAP[rcp])  # {nexus_year → zarr_year}
+
+        # Apply year_source_override from run_pipeline.toml if present
+        # Format: [year_source_override.<rcp>] with string keys, e.g. "2050" = 2030
+        src_override = self.config.get("year_source_override", {}).get(rcp, {})
+        for nexus_yr_str, zarr_yr_override in src_override.items():
+            nexus_yr = int(nexus_yr_str)
+            if nexus_yr in year_map:
+                logging.info(
+                    f"year_source_override [{rcp}]: nexus {nexus_yr} → zarr {zarr_yr_override} "
+                    f"(default was zarr {year_map[nexus_yr]})"
+                )
+                year_map[nexus_yr] = zarr_yr_override
 
         for geojson_file in geojson_files:
             placement_name = geojson_file.stem.replace("turbine_placement_", "")
@@ -280,7 +298,7 @@ class NodeDictClimate:
 
             # Process each year — collect results before saving
             year_results: Dict[int, Dict] = {}
-            for zarr_year, nexus_year in year_map.items():
+            for nexus_year, zarr_year in year_map.items():
                 logging.info(f"  zarr year {zarr_year} → Nexus-E year {nexus_year}")
 
                 turbine_records = self._extract_year_profiles(
@@ -288,16 +306,13 @@ class NodeDictClimate:
                 )
 
                 node_cf_bin_dict = self._aggregate_by_node_cf_bin(turbine_records, cf_bins)
-                year_results[nexus_year] = node_cf_bin_dict
+                year_results[nexus_year] = node_cf_bin_dict  # keyed by nexus_year
 
-                # Per-year validation report (unchanged)
-                val_name = f"{placement_name}_{rcp}_{nexus_year}"
-                self._save_validation_report(val_name, mean_cf, cf_bins)
-
-            # Save combined NC (all years in one file) and Nexus-E CSV
+            # Save combined NC (all years in one file), Nexus-E CSV, and single validation
             base_name = f"{placement_name}_{rcp}"
             self._save_node_dict_netcdf_multi_year(year_results, base_name)
             self._save_nexus_csv(year_results, base_name)
+            self._save_validation_report(base_name, mean_cf, cf_bins, year_results)
 
             logging.info(f"Completed: {placement_name}")
 
@@ -491,13 +506,39 @@ class NodeDictClimate:
 
         # Build per-turbine records
         records = []
+        nan_turbines = []
         for i, row in enumerate(self.turbine_placements.itertuples(index=True)):
             profile = profiles_matrix[inverse[i]].astype(float)  # (8760,)
+            if DIAGNOSE_MISSING_PROFILES and np.all(np.isnan(profile)):
+                nan_turbines.append({
+                    "turbine_id": row.Index,
+                    "node_id":    getattr(row, "node_id", None),
+                    "cell_idx":   int(unique_cells[inverse[i]]),
+                })
             records.append({
                 "turbine_id": row.Index,
                 "profile":    profile,
                 "node_id":    getattr(row, "node_id", None),
             })
+
+        if DIAGNOSE_MISSING_PROFILES:
+            nan_cells = int(np.all(np.isnan(profiles_matrix), axis=1).sum())
+            if nan_cells:
+                logging.warning(
+                    f"  year {zarr_year}: {nan_cells}/{n_unique} unique zarr cells are "
+                    f"ALL-NaN — zarr source data missing for those cells in this year"
+                )
+            if nan_turbines:
+                node_ids = sorted(set(t["node_id"] for t in nan_turbines if t["node_id"] is not None))
+                logging.warning(
+                    f"  year {zarr_year}: {len(nan_turbines)} turbine(s) have ALL-NaN profiles "
+                    f"(will produce NaN output). Affected nodes: {node_ids}"
+                )
+                for t in nan_turbines:
+                    logging.warning(
+                        f"    turbine_id={t['turbine_id']}  node_id={t['node_id']}  "
+                        f"cell_flat_idx={t['cell_idx']}"
+                    )
 
         logging.info(f"Extracted {len(records)} turbine profiles for zarr year {zarr_year}")
         return records
@@ -702,12 +743,21 @@ class NodeDictClimate:
         placement_name: str,
         mean_cf: np.ndarray,
         cf_bins: pd.Categorical,
+        year_results: Dict[int, Dict],
     ) -> None:
-        """Save turbine-level and summary Excel report for one placement/year."""
+        """Save one validation Excel per placement (all years combined).
+
+        Sheets:
+          turbines — one row per turbine: turbine_id, node_id, cf_mean, cf_bin
+                     (year-invariant; mean_cf is the long-run TIF mean)
+          summary  — one row per (year, node_id, cf_bin): N, P_MW, CF_mean, E_GWh
+                     (year-specific values from the actual climate time series)
+        """
         validation_dir = self.config["paths"]["validation_dir"]
         os.makedirs(validation_dir, exist_ok=True)
         report_path = os.path.join(validation_dir, f"validation_{placement_name}.xlsx")
 
+        # --- turbines sheet (year-invariant) ---
         df_turbines = pd.DataFrame(
             {
                 "turbine_id": self.turbine_placements.index,
@@ -717,15 +767,20 @@ class NodeDictClimate:
             }
         )
 
-        df_summary = (
-            df_turbines.groupby(["node_id", "cf_bin"])
-            .agg(N=("turbine_id", "count"), cf_mean=("cf_mean", "mean"))
-            .reset_index()
-        )
-        df_summary["P_MW"] = df_summary["N"] * self.turbine_capacity_mw
-        df_summary["E_GWh"] = (
-            df_summary["N"] * df_summary["cf_mean"] * 8760 * self.turbine_capacity_mw / 1e3
-        )
+        # --- summary sheet (one row per year × node × cf_bin) ---
+        summary_rows = []
+        for nexus_year in sorted(year_results.keys()):
+            for (node_id, cf_bin), m in sorted(year_results[nexus_year].items()):
+                summary_rows.append({
+                    "year":    nexus_year,
+                    "node_id": node_id,
+                    "cf_bin":  cf_bin,
+                    "N":       int(m["N"]),
+                    "P_MW":    round(float(m["P"]), 2),
+                    "CF_mean": round(float(m["CF_mean"]), 4),
+                    "E_GWh":   round(float(m["E_ann"]), 2),
+                })
+        df_summary = pd.DataFrame(summary_rows)
 
         with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
             df_turbines.to_excel(writer, sheet_name="turbines", index=False)
@@ -746,6 +801,13 @@ class NodeDictClimate:
         if not nc_files:
             logging.warning(f"No NC files found in {output_dir}")
             return
+        allowed_masks = self.config.get("processing", {}).get("placement_masks")
+        if allowed_masks:
+            nc_files = [
+                f for f in nc_files
+                if any(f.stem.startswith(f"node_dict_{m}_") for m in allowed_masks)
+            ]
+            logging.info(f"placement_masks filter: {len(nc_files)} NC file(s) selected for summary")
 
         logging.info(f"Creating summary from {len(nc_files)} NC files...")
         rows = []
@@ -755,7 +817,7 @@ class NodeDictClimate:
 
         for nc_file in nc_files:
             dataset_name = nc_file.stem.replace("node_dict_", "")
-            ds = xr.open_dataset(nc_file)
+            ds = xr.open_dataset(nc_file, decode_timedelta=False)
             has_year_dim = "year" in ds.dims
 
             for node_id in ds.coords["node"].values:

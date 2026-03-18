@@ -10,6 +10,7 @@ Run:  python run_pipeline.py
 
 import logging
 import sys
+import traceback
 from pathlib import Path
 
 try:
@@ -31,6 +32,41 @@ def _load_pipeline_config() -> dict:
         return tomllib.load(f)
 
 
+def _resolve_single_mask(overrides: dict) -> None:
+    """
+    If processing.single_mask=True and placement_masks is not already set,
+    find the first .tif in placement_masks_dir and write it as
+    processing.placement_masks = [stem].
+
+    This ensures wind_turbine_placement, wind_node_nc, and export_nexuse_files
+    all operate on exactly the same single mask throughout the pipeline.
+    """
+    if not overrides.get("processing", {}).get("single_mask", False):
+        return
+    if overrides.get("processing", {}).get("placement_masks"):
+        return  # placement_masks already set explicitly — nothing to do
+
+    # Load wind_turbine_placement config to find the masks directory
+    toml_path = Path(__file__).parent / "modules_playlist" / "wind_turbine_placement.toml"
+    with open(toml_path, "rb") as f:
+        wtp_cfg = tomllib.load(f)
+    _deep_merge(wtp_cfg, overrides)   # apply pipeline overrides on top
+
+    masks_dir = Path(wtp_cfg.get("paths", {}).get("placement_masks_dir", ""))
+    if not masks_dir or not masks_dir.exists():
+        log.warning(f"single_mask=true but placement_masks_dir not found: {masks_dir}")
+        return
+
+    tif_files = sorted(list(masks_dir.glob("*.tif")) + list(masks_dir.glob("*.tiff")))
+    if not tif_files:
+        log.warning(f"single_mask=true but no .tif files found in: {masks_dir}")
+        return
+
+    first_mask = tif_files[0].stem
+    log.info(f"single_mask=true → resolved to placement_masks=['{first_mask}']")
+    overrides.setdefault("processing", {})["placement_masks"] = [first_mask]
+
+
 def _deep_merge(base: dict, overrides: dict) -> dict:
     """Recursively merge overrides into base (in-place). Returns base."""
     for k, v in overrides.items():
@@ -41,13 +77,35 @@ def _deep_merge(base: dict, overrides: dict) -> dict:
     return base
 
 
-def run_step(name: str, fn, overrides: dict) -> None:
+def run_step(name: str, fn, overrides: dict) -> bool:
+    """Run one pipeline step. Returns True on success, False on failure."""
     log.info("")
     log.info("=" * 70)
-    log.info(f"STEP: {name}")
+    log.info(f"STEP START: {name}")
     log.info("=" * 70)
-    fn(overrides=overrides)
+    try:
+        fn(overrides=overrides)
+    except Exception as e:
+        log.error("=" * 70)
+        log.error(f"STEP FAILED: {name}")
+        log.error(f"  {type(e).__name__}: {e}")
+        log.error("Full traceback:")
+        for line in traceback.format_exc().splitlines():
+            log.error(f"  {line}")
+        log.error("=" * 70)
+        return False
+    log.info("=" * 70)
     log.info(f"STEP DONE: {name}")
+    log.info("=" * 70)
+    return True
+
+
+# Steps that depend on earlier steps completing successfully.
+# If a prerequisite failed, the dependent step is skipped automatically.
+_STEP_DEPS: dict = {
+    "wind_node_nc":       "wind_turbine_placement",
+    "export_nexuse_files": "wind_node_nc",
+}
 
 
 if __name__ == "__main__":
@@ -59,16 +117,34 @@ if __name__ == "__main__":
     run_flags = pipeline_cfg.pop("run", {})
     overrides  = pipeline_cfg   # remaining sections are passed as overrides
 
+    _resolve_single_mask(overrides)
+
+    failed_steps = []
+
     if run_flags.get("wind_turbine_placement", False):
-        run_step("wind_turbine_placement", wind_turbine_placement.main, overrides)
+        if not run_step("wind_turbine_placement", wind_turbine_placement.main, overrides):
+            failed_steps.append("wind_turbine_placement")
 
     if run_flags.get("wind_node_nc", False):
-        run_step("wind_node_nc", wind_node_nc.main, overrides)
+        dep = _STEP_DEPS["wind_node_nc"]
+        if dep in failed_steps:
+            log.error(f"Skipping wind_node_nc — prerequisite '{dep}' failed")
+            failed_steps.append("wind_node_nc")
+        elif not run_step("wind_node_nc", wind_node_nc.main, overrides):
+            failed_steps.append("wind_node_nc")
 
     if run_flags.get("export_nexuse_files", False):
-        run_step("export_nexuse_files", export_nexuse_files.main, overrides)
+        dep = _STEP_DEPS["export_nexuse_files"]
+        if dep in failed_steps:
+            log.error(f"Skipping export_nexuse_files — prerequisite '{dep}' failed")
+            failed_steps.append("export_nexuse_files")
+        elif not run_step("export_nexuse_files", export_nexuse_files.main, overrides):
+            failed_steps.append("export_nexuse_files")
 
     log.info("")
     log.info("=" * 70)
-    log.info("PIPELINE COMPLETE")
+    if failed_steps:
+        log.error(f"PIPELINE FINISHED WITH ERRORS — failed steps: {', '.join(failed_steps)}")
+    else:
+        log.info("PIPELINE COMPLETE — all steps succeeded")
     log.info("=" * 70)

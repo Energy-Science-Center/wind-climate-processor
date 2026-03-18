@@ -1,17 +1,26 @@
 [run]
-wind_turbine_placement = true
+wind_turbine_placement = false
 wind_node_nc           = true
-export_nexuse_files    = false
+export_nexuse_files    = true
 
 [processing]
 # scenarios       = ["rcp26"]   # uncomment to override RCPs across all modules
 single_mask = false              # true = process only the first mask
-strgrid     = "strgrid2040"     # options: strgrid2017 | strgrid2040
+strgrid     = "strgrid2017"     # options: strgrid2017 | strgrid2040
 
 # Mask folder: H:/repos/nexus-e-framework/.../EPSG_4326_combined_masks/
 # Use the file stem (no extension, no path), e.g.: wind_turbine_placement : reads  <stem>.tif
 
-# placement_masks = ["mask_A", "mask_B"]
+placement_masks = ["CH3Div_pa_target_adjusted__Wind_Szenario3"] 
 
 [paths]
 strgrid_dir  = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/strgrid"
+
+# ---------------------------------------------------------------------------
+# Year source overrides (nexus_year → zarr_year, string keys required by TOML)
+# Overrides the default YEAR_MAP in wind_node_nc.py for specific RCPs/years.
+# ---------------------------------------------------------------------------
+# rcp26: zarr year 2050 has missing hours 2920-5839 (≈ May–Sep, 33% of year).
+# Workaround: use zarr year 2030 data for nexus year 2050 until fixed.
+[year_source_override.rcp26]
+"2050" = 2030
