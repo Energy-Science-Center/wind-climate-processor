@@ -256,6 +256,7 @@ def _build_year_config(
             "Fixed O&M Costs (Euro/MW/yr)":    fom_cost,
             "IC lookup":                        lookup_value,
             "Investment Cost (Euro/MWel/yr)":   ann_cost_eur_mw,
+            "Lifetime (yr)":                    float(row["Lifetime"]),
         }
 
     return year_config
@@ -280,6 +281,7 @@ def extract_template_values(
         "NodeId", "Canton", "CantonCode", "start_year", "end_year (50yrNucl)",
         "P_gen_max in 2015 (MW)", "idProfile",
         "Fixed O&M Costs (Euro/MW/yr)", "Investment Cost (Euro/MWel/yr)", "IC lookup",
+        "Lifetime (yr)",
     }
     template_values = {
         col: (template_row[col] if pd.notna(template_row.get(col)) else None)
@@ -443,6 +445,7 @@ def generate_new_gens_rows(
             "Fixed O&M Costs (Euro/MW/yr)":    year_cfg["Fixed O&M Costs (Euro/MW/yr)"],
             "IC lookup":                       year_cfg["IC lookup"],
             "Investment Cost (Euro/MWel/yr)":  year_cfg["Investment Cost (Euro/MWel/yr)"],
+            "Lifetime (yr)":                   year_cfg["Lifetime (yr)"],
             **template_values,
         }
         new_rows.append(gen_row)
@@ -560,6 +563,8 @@ def _process_single_nc(
 
     if not df_gens.empty:
         gens_cols = [c for c in cols_order if c in df_gens.columns]
+        if "Lifetime (yr)" in df_gens.columns and "Lifetime (yr)" not in gens_cols:
+            gens_cols.append("Lifetime (yr)")
         _sanitize_df(df_gens[gens_cols]).to_csv(gens_path, index=False)
     logging.info(f"Saved gens:     {gens_path}")
 
