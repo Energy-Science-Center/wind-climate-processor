@@ -1,17 +1,20 @@
 [run]
+downscale_wind         = true   # Stage 1: QDM bias correction → *_final.nc
+compute_wind_power     = true   # Stage 2: power curve lookup  → wind_power_{rcp}.zarr
 wind_turbine_placement = false
-wind_node_nc           = true
-export_nexuse_files    = true
+wind_node_nc           = false
+export_nexuse_files    = false
 
 [processing]
-# scenarios       = ["rcp26"]   # uncomment to override RCPs across all modules
-single_mask = false              # true = process only the first mask
-strgrid     = "strgrid2017"     # options: strgrid2017 | strgrid2040
+scenarios    = ["rcp26"]         # RCP scenarios to run  (e.g. ["rcp26", "rcp85"])
+target_years = [2050]            # years for downscaling (Stage 1 only)
+single_mask  = false             # true = process only the first mask
+strgrid      = "strgrid2017"     # options: strgrid2017 | strgrid2040
 
 # Mask folder: H:/repos/nexus-e-framework/.../EPSG_4326_combined_masks/
 # Use the file stem (no extension, no path), e.g.: wind_turbine_placement : reads  <stem>.tif
 
-placement_masks = ["CH3Div_pa_target_adjusted__Wind_Szenario3"] 
+placement_masks = ["CH3Div_pa_current_adjusted__Wind_Szenario3", "CH3Div_pa_current_adjusted__WindStrict_Szenario3", "CH3Div_pa_target_adjusted__Wind_Szenario3", "CH3Div_pa_target_adjusted__WindStrict_Szenario3"] 
 
 [paths]
 strgrid_dir  = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/strgrid"

@@ -1,0 +1,71 @@
+[module]
+name        = "climate_wind_downscaling"
+description = "Bias-correct climate wind speed projections against high-res historical observations using Quantile Delta Mapping (QDM)"
+log_level   = "INFO"
+
+# Script: wind_bias_correction.py
+# Run:    python wind_bias_correction.py
+#
+# The main() function in that script reads the paths hardcoded at the top of
+# the file (CLIMATE_DIR, WIND_HISTORICAL_DIR, etc.). Edit those constants to
+# match your directory layout, or update main() to read this TOML directly.
+
+# ---------------------------------------------------------------------------
+# Input paths
+# ---------------------------------------------------------------------------
+[paths]
+# CNRM-ALADIN63 NetCDF wind at 100 m — one file per RCP
+# Expected filename: wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_{rcp}_v2.nc
+# Variable inside: "wind100m" (3-hourly, dims: time × lat × lon)
+climate_dir = "s2z_wind_downscaling/data/input/climate/Wind"
+
+# High-resolution historical wind observations — multi-band GeoTIFFs, 6 hourly bands each
+# Filename convention: ..._YYYYMMDDHHH_YYYYMMDDHHH_...tif   (timestamps encode start/end)
+# CRS: any (reprojected to EPSG:4326 on load)
+wind_historical_dir = "s2z_wind_downscaling/data/input/wind/historical/WindTopo_windspeed_100m_res5x"
+
+# ---------------------------------------------------------------------------
+# Intermediate file paths  (auto-created by the script)
+# ---------------------------------------------------------------------------
+# wind_obs_hourly_{rcp}.nc         — historical obs resampled to climate grid
+# wind_ref_hourly_{rcp}.nc         — climate model reference year, hourly
+# wind_targets_hourly_{rcp}.nc     — climate model target years, hourly
+intermediate_dir = "s2z_wind_downscaling/data/intermediate_files/wind/climate_wind"
+
+# ---------------------------------------------------------------------------
+# Output
+# ---------------------------------------------------------------------------
+# wind_targets_hourly_{year}_{rcp}.nc  — bias-corrected hourly wind at 100 m
+# Placed in intermediate_dir above
+output_dir = "s2z_wind_downscaling/data/intermediate_files/wind/climate_wind"
+
+# ---------------------------------------------------------------------------
+# Processing settings
+# ---------------------------------------------------------------------------
+[processing]
+# RCP scenario identifier — must match the climate NetCDF filename
+rcp = "rcp85"           # options: rcp26 | rcp85
+
+# Reference year: climate model year used as the historical "simh" baseline
+# Should overlap with the historical observation period
+ref_year = 2016
+
+# Future years to bias-correct
+target_years = [2030]
+
+# Number of quantiles for Quantile Delta Mapping
+n_quantiles = 100
+
+# ---------------------------------------------------------------------------
+# Pipeline execution order
+# ---------------------------------------------------------------------------
+# Run these steps in sequence (all commented-out blocks in main() must be
+# uncommented for a first-time run):
+#
+#   Step A  get_simulated_wind_data()      — load + slice climate NetCDF
+#   Step B  interpolate_to_hourly()        — 3-hourly → hourly via cubic spline
+#   Step C  extract_historical_wind_data() — map GeoTIFFs to climate grid, save wind_obs_hourly.nc
+#   Step D  apply_delta_quantile_mapping() — QDM bias correction, save final NC
+#
+# Steps A–C are guarded by file-existence checks; they are skipped if the
+# intermediate files already exist on disk.
