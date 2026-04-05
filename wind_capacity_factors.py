@@ -1,6 +1,5 @@
 import os
 import time
-from datetime import date
 from pathlib import Path
 
 try:
@@ -8,6 +7,7 @@ try:
 except ModuleNotFoundError:
     import tomli as tomllib
 
+import numpy as np
 import dask
 import xarray as xr
 from dask.diagnostics import ProgressBar
@@ -17,12 +17,12 @@ from wind_turbine_utils import (
     compute_smooth_power_curve,
     compute_wind_power,
 )
-import numcodecs
-
-COMPRESSED_ZARR_ENCODING = {
-    "compressor": numcodecs.Blosc(cname="zstd", clevel=3, shuffle=numcodecs.Blosc.SHUFFLE)
-}
 BC_SUBDAILY_CHUNKS = {"time": 2920, "lat": 128, "lon": 128}
+NC_ENCODING_DEFAULTS = {
+    "zlib": True,
+    "complevel": 3,
+    "chunksizes": tuple(BC_SUBDAILY_CHUNKS.values()),
+}
 
 
 def _deep_merge(base: dict, overrides: dict) -> dict:
@@ -69,40 +69,63 @@ def main(overrides: dict = None):
     for climate_scenario in scenarios:
         print(f"\nLoading wind data for {climate_scenario}...")
 
-        nc_files = list(path_wind_100m.glob(f"*_{climate_scenario}*_final.nc"))
-        if not nc_files:
-            print(f"No *_{climate_scenario}*_final.nc files found in {path_wind_100m}. Skipping.")
+        nc_file = path_wind_100m / f"wind_speed_100m_downscaled_{climate_scenario}.nc"
+        if not nc_file.exists():
+            print(f"File not found: {nc_file}. Skipping.")
             continue
 
-        ds_wind = xr.open_mfdataset(
-            nc_files,
-            combine="by_coords",
-            parallel=True,
-        ).chunk(BC_SUBDAILY_CHUNKS)
+        ds_wind = xr.open_dataset(nc_file).chunk(BC_SUBDAILY_CHUNKS)
         wind_var = list(ds_wind.data_vars.keys())[0]
 
         output_path_root = path_data_processed / "capacity_factor_1h_250m"
         output_path_root.mkdir(parents=True, exist_ok=True)
 
+        # Build valid spatial mask from first timestep — consistent with
+        # wind_bias_correction.py which encodes invalid pixels as NaN
+        valid_mask = ds_wind[wind_var].isel(time=0).notnull().compute()
+        n_lat, n_lon = len(ds_wind.lat), len(ds_wind.lon)
+        valid_idx = np.where(valid_mask.values.ravel())[0]
+        row_idx, col_idx = np.unravel_index(valid_idx, (n_lat, n_lon))
+        n_valid = len(valid_idx)
+        print(f"Valid spatial pixels: {n_valid}/{n_lat*n_lon} ({n_valid/(n_lat*n_lon)*100:.1f}%)")
+
+        # Stack to (time, pixel), keep only valid pixels — skip NaN computation
+        da_wind_valid = (
+            ds_wind[wind_var]
+            .stack(pixel=("lat", "lon"))
+            .isel(pixel=valid_idx)
+            .reset_index("pixel")
+            .assign_coords(
+                lat=("pixel", ds_wind.lat.values[row_idx]),
+                lon=("pixel", ds_wind.lon.values[col_idx]),
+            )
+            .chunk({"time": BC_SUBDAILY_CHUNKS["time"], "pixel": -1})
+        )
+
+        var_name = turbine_type.replace("/", "_")
         print(f"Computing wind power for {climate_scenario}...")
         with ProgressBar(dt=60):
-            ds_wind_power = compute_wind_power(
-                ds_wind[wind_var],
-                power_curves_smoothed[turbine_type][turbine_type.replace("/", "_")],
-                turbine_type.replace("/", "_"),
+            da_power_valid = compute_wind_power(
+                da_wind_valid,
+                power_curves_smoothed[turbine_type][var_name],
+                var_name,
                 step=0.01,
                 parallelized=True,
-            ).to_dataset()
+            )
+            da_power_valid.name = var_name
 
-            zarr_encoding = {
-                var: {
-                    "compressor": COMPRESSED_ZARR_ENCODING["compressor"],
-                    "chunks": tuple(BC_SUBDAILY_CHUNKS.values()),
-                }
-                for var in ds_wind_power.data_vars
-            }
-            output_path = output_path_root / f"wind_power_{climate_scenario}_{date.today():%Y%m%d}.zarr"
-            ds_wind_power.to_zarr(output_path, mode="w", encoding=zarr_encoding)
+            # Reconstruct full (time, lat, lon) grid — invalid pixels become NaN
+            da_power_full = (
+                da_power_valid
+                .set_index(pixel=["lat", "lon"])
+                .unstack("pixel")
+                .reindex(lat=ds_wind.lat, lon=ds_wind.lon)
+                .transpose("time", "lat", "lon")
+            )
+
+            nc_encoding = {var_name: NC_ENCODING_DEFAULTS}
+            output_path = output_path_root / f"wind_power_{climate_scenario}.nc"
+            da_power_full.to_dataset(name=var_name).to_netcdf(output_path, encoding=nc_encoding)
             print(f"Saved: {output_path}")
 
     print(

@@ -251,10 +251,13 @@ def compute_wind_power(
         """
         Fast lookup applied to each block of wind speeds (NumPy array).
         """
-        idx = ((ws_block - min_ws) / step).astype(int)
+        nan_mask = ~np.isfinite(ws_block)
+        ws_safe = np.where(nan_mask, 0.0, ws_block)
+        idx = ((ws_safe - min_ws) / step).astype(int)
         idx = np.clip(idx, 0, len(power_table) - 1)
         power = power_table[idx]
-        power[(ws_block < min_ws) | (ws_block > max_ws)] = 0.0
+        power[(ws_safe < min_ws) | (ws_safe > max_ws)] = 0.0
+        power[nan_mask] = np.nan
         return power
 
     # Wrap the blockwise function to make it xarray-compatible

@@ -587,50 +587,86 @@ def main(overrides: dict = None):
 
         simh = wind_ref.interp(lat=wind_obs.lat, lon=wind_obs.lon, method="nearest")
         wind_obs_renamed = wind_obs.rename({"historical_wind_speed": "wind100m"})
+        obs_da = wind_obs_renamed["wind100m"]
+        simh_da = simh["wind100m"]
 
-        # Log how many grid points have valid obs data (informational only)
-        valid_mask = wind_obs_renamed["wind100m"].notnull().any(dim="time")
+        # Build valid mask: pixels where obs has at least one non-NaN time step
+        valid_mask = obs_da.notnull().any(dim="time")
         n_valid = int(valid_mask.sum())
         n_total = valid_mask.size
         logging.info(f"Valid obs grid points: {n_valid}/{n_total} ({n_valid/n_total*100:.1f}%)")
-        logging.info("Passing full 3D arrays to cmethods — NaN pixels will be NaN in output")
 
+        # Determine indices of valid pixels in the flattened lat×lon grid
+        n_lat, n_lon = len(obs_da.lat), len(obs_da.lon)
+        valid_pixel_indices = np.where(valid_mask.values.ravel())[0]
+        row_idx, col_idx = np.unravel_index(valid_pixel_indices, (n_lat, n_lon))
+
+        # Stack spatial dims and select only valid pixels so cmethods never sees all-NaN slices
+        obs_valid = (obs_da.stack(pixel=("lat", "lon"))
+                     .isel(pixel=valid_pixel_indices)
+                     .reset_index("pixel"))
+        simh_valid = (simh_da.stack(pixel=("lat", "lon"))
+                      .isel(pixel=valid_pixel_indices)
+                      .reset_index("pixel"))
+
+        corrected_years = []
         for year in target_years:
             print(f"\nProcessing year {year}...")
             simp = wind_targets.sel(time=wind_targets.time.dt.year == year)
             simp = simp.interp(lat=wind_obs.lat, lon=wind_obs.lon, method="nearest")
+            simp_da = simp["wind100m"]
 
-            if not validate_data_alignment(wind_obs_renamed["wind100m"], simh["wind100m"], simp["wind100m"]):
-                print(f"Data validation failed for year {year}. Skipping.")
-                continue
+            simp_valid = (simp_da.stack(pixel=("lat", "lon"))
+                          .isel(pixel=valid_pixel_indices)
+                          .reset_index("pixel"))
 
             print("\nApplying delta quantile mapping...")
-            wind_corrected = apply_delta_quantile_mapping(
-                obs=wind_obs_renamed["wind100m"],
-                simh=simh["wind100m"],
-                simp=simp["wind100m"],
+            wind_corrected_valid = apply_delta_quantile_mapping(
+                obs=obs_valid,
+                simh=simh_valid,
+                simp=simp_valid,
                 variable_name="wind100m"
             )
 
-            if wind_corrected is not None:
+            if wind_corrected_valid is not None:
+                # Reconstruct full spatial grid; invalid pixels stay NaN
+                full_vals = np.full((len(simp_valid.time), n_lat, n_lon), np.nan, dtype=np.float32)
+                full_vals[:, row_idx, col_idx] = wind_corrected_valid.values
+
+                wind_corrected = xr.DataArray(
+                    full_vals,
+                    coords={"time": simp_da.time, "lat": obs_da.lat, "lon": obs_da.lon},
+                    dims=["time", "lat", "lon"],
+                    name="wind100m"
+                )
+
                 print("Bias correction successful!")
                 print(f"Corrected data shape: {wind_corrected.shape}")
-                print(f"Corrected data range: {float(wind_corrected.min()):.2f} to {float(wind_corrected.max()):.2f}")
-                out_path = f"{WIND_DOWNSCALED_DIR}/{year}_{rcp}_final.nc"
-                wind_corrected.to_netcdf(
-                    out_path,
-                    encoding={
-                        "wind100m": {
-                            "zlib": True,
-                            "complevel": 5,
-                            "dtype": "float32",
-                            "_FillValue": -9999.0
-                        }
-                    }
-                )
-                print(f"Saved: {out_path}")
+                valid_vals = wind_corrected.values[np.isfinite(wind_corrected.values)]
+                if len(valid_vals) > 0:
+                    print(f"Corrected data range: {valid_vals.min():.2f} to {valid_vals.max():.2f}")
+
+                corrected_years.append(wind_corrected)
             else:
                 print(f"Bias correction failed for year {year}")
+
+        if corrected_years:
+            wind_all_years = xr.concat(corrected_years, dim="time").to_dataset(name="wind100m")
+            out_path = f"{WIND_DOWNSCALED_DIR}/wind_speed_100m_downscaled_{rcp}.nc"
+            wind_all_years.to_netcdf(
+                out_path,
+                encoding={
+                    "wind100m": {
+                        "zlib": True,
+                        "complevel": 5,
+                        "dtype": "float32",
+                        "_FillValue": -9999.0
+                    }
+                }
+            )
+            print(f"Saved: {out_path}")
+        else:
+            print(f"No years corrected successfully for {rcp} — nothing saved.")
 
 
 if __name__ == "__main__":
