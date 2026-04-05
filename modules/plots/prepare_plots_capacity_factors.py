@@ -26,12 +26,11 @@ YEAR_MAP = {
 
     
 def load_fine_capacity_factor(rcp):
-    file_path = Path(FILE_PATH_FINE_CAPACITY_FACTOR, f"wind_power_{rcp}.zarr")
-    # file_path = (
-    #     f"{FILE_PATH_FINE_CAPACITY_FACTOR}/"
-    #     f"wind_power_{rcp}.zarr"
-    # )
-    return xr.open_zarr(file_path)
+    nc_path = Path(FILE_PATH_FINE_CAPACITY_FACTOR) / f"wind_power_{rcp}.nc"
+    zarr_path = Path(FILE_PATH_FINE_CAPACITY_FACTOR) / f"wind_power_{rcp}.zarr"
+    if nc_path.exists():
+        return xr.open_dataset(str(nc_path))
+    return xr.open_zarr(str(zarr_path))
 
 
 

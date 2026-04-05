@@ -321,13 +321,19 @@ class NodeDictClimate:
     # =========================================================================
 
     def _load_zarr_aligned(self, rcp: str) -> xr.DataArray:
-        """Load zarr for RCP, crop to Switzerland, apply coordinate shift."""
+        """Load capacity factor dataset for RCP (nc or zarr), crop to Switzerland, apply coordinate shift."""
         paths = self.config["paths"]
         var_name = self.config["processing"].get("zarr_var_name", "E-92_2350")
-        zarr_path = os.path.join(paths["zarr_dir"], f"wind_power_{rcp}.zarr")
+        base_dir = paths["zarr_dir"]
+        nc_path = os.path.join(base_dir, f"wind_power_{rcp}.nc")
+        zarr_path = os.path.join(base_dir, f"wind_power_{rcp}.zarr")
 
-        logging.info(f"Loading zarr: {zarr_path}")
-        ds = xr.open_zarr(zarr_path, chunks="auto")
+        if os.path.exists(nc_path):
+            logging.info(f"Loading nc: {nc_path}")
+            ds = xr.open_dataset(nc_path, chunks="auto")
+        else:
+            logging.info(f"Loading zarr: {zarr_path}")
+            ds = xr.open_zarr(zarr_path, chunks="auto")
         da = ds[var_name]
 
         # Crop to Switzerland

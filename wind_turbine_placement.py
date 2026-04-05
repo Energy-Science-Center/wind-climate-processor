@@ -329,19 +329,24 @@ class WindTurbinePlacement:
         and save as an unshifted GeoTIFF.
         """
         paths = self.config["paths"]
-        zarr_dir = paths["climate_cf_zarr_dir"]
+        cf_dir = paths["climate_cf_zarr_dir"]
         var_name = self.config["rcps"].get("zarr_var_name", "E-92_2350")
-        zarr_path = os.path.join(zarr_dir, f"wind_power_{rcp}.zarr")
+        nc_path = os.path.join(cf_dir, f"wind_power_{rcp}.nc")
+        zarr_path = os.path.join(cf_dir, f"wind_power_{rcp}.zarr")
 
         logging.info(f"[compute_climate_cf_mean_tif] rcp={rcp}")
-        logging.info(f"  zarr:   {zarr_path}")
         logging.info(f"  output: {out_tif_path}")
 
         # 1. Bounds from WindTopo NC
         lat_min, lat_max, lon_min, lon_max = self._get_windtopo_bounds()
 
         # 2. Open lazily
-        ds = xr.open_zarr(zarr_path, chunks="auto")
+        if os.path.exists(nc_path):
+            logging.info(f"  nc:   {nc_path}")
+            ds = xr.open_dataset(nc_path, chunks="auto")
+        else:
+            logging.info(f"  zarr: {zarr_path}")
+            ds = xr.open_zarr(zarr_path, chunks="auto")
         da = ds[var_name]
         logging.info(f"  Zarr shape: {da.shape}")
 
