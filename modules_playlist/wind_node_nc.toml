@@ -23,16 +23,7 @@ strgrid_dir = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/d
 node_nc_dir    = "data/3_final_files/wind/wind_node_nc"
 validation_dir = "data/2_intermediate_files/wind/node_nc_validation"
 
-[performance]
-# RAM available for loading full year slices into memory (GB).
-# If a year slice fits within this budget, it is loaded in one sequential read and
-# indexed with numpy — much faster than dask fancy indexing (30 min → seconds).
-# Set to 0 to always use dask (safer on memory-constrained machines).
-available_ram_gb = 400
-
-# Number of dask threads for .compute() calls (0 = use dask default).
-# On this server: 2× Xeon Gold 6154 = 36 physical cores / 72 threads.
-dask_threads = 36
+# Performance settings (dask_threads, available_ram_gb) are configured in run_pipeline.toml [performance]
 
 [processing]
 scenarios      = ["rcp26"]

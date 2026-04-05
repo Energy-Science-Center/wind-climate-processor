@@ -207,7 +207,7 @@ class WindTurbinePlacement:
     def _create_output_directories(self, rcp: str) -> None:
         paths = self.config["paths"]
         Path(os.path.join(paths["turbine_placement_geojson_dir"], rcp)).mkdir(parents=True, exist_ok=True)
-        Path(os.path.join(paths["output_validation_dir"], rcp)).mkdir(parents=True, exist_ok=True)
+        Path(os.path.join(paths["turbine_placement_validation_dir"], rcp)).mkdir(parents=True, exist_ok=True)
         logging.info(f"Output directories ready for {rcp}")
  
     def _load_municipalities(self) -> None:
@@ -388,18 +388,12 @@ class WindTurbinePlacement:
 
     def _get_or_prepare_resampled_cf_tif(self, rcp: str, shifted_tif_path: str) -> str:
         """
-        Optionally resample the shifted CF TIF to the resolution of the placement masks.
-
-        Controlled by processing.resample_to_mask_resolution in the TOML.
-        When disabled (default) the shifted TIF path is returned unchanged.
+        Resample the CF TIF to the resolution of the placement masks.
 
         The resampled TIF is cached as climate_cf_mean_{rcp}_shifted_resampled.tif.
         It is regenerated when only_reshift=True (because the shifted TIF was just
         re-created) or when the file does not yet exist.
         """
-        if not self.config.get("processing", {}).get("resample_to_mask_resolution", False):
-            return shifted_tif_path
-
         cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
         resampled_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}_shifted_resampled.tif")
 
@@ -713,7 +707,7 @@ class WindTurbinePlacement:
     def _save_validation(
         self, mask_name: str, rcp: str, df_summary: pd.DataFrame
     ) -> None:
-        out_dir = os.path.join(self.config["paths"]["output_validation_dir"], rcp)
+        out_dir = os.path.join(self.config["paths"]["turbine_placement_validation_dir"], rcp)
         path = os.path.join(out_dir, f"validation_{mask_name}.xlsx")
         df_summary.to_excel(path, index=False)
         logging.info(f"Saved validation: {path}")
@@ -722,7 +716,7 @@ class WindTurbinePlacement:
         if not self.all_summaries:
             return
         df = pd.concat(self.all_summaries, ignore_index=True)
-        out_dir = os.path.join(self.config["paths"]["output_validation_dir"], rcp)
+        out_dir = os.path.join(self.config["paths"]["turbine_placement_validation_dir"], rcp)
         path = os.path.join(
             out_dir, f"validation_all_masks_{datetime.now().strftime('%Y-%m-%d')}.xlsx"
         )

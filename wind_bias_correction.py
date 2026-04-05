@@ -526,7 +526,21 @@ def main(overrides: dict = None):
         # Step A+B: build wind_simh (simulated historical) and wind_simp (simulated projected) if not present
         ref_path = os.path.join(wind_historical_nc_dir, f"wind_simh_1h_{rcp}.nc")
         targets_path = os.path.join(wind_historical_nc_dir, f"wind_simp_1h_{rcp}.nc")
-        if not os.path.exists(ref_path) or not os.path.exists(targets_path):
+
+        # Also regenerate if the existing targets file is missing any of the requested years
+        # (e.g. a previous run used different target_years)
+        targets_missing_years = False
+        if os.path.exists(targets_path):
+            with xr.open_dataset(targets_path) as _ds:
+                years_in_file = set(_ds.time.dt.year.values)
+            missing = [y for y in target_years if y not in years_in_file]
+            if missing:
+                logging.warning(
+                    f"{targets_path} exists but is missing years {missing} — will regenerate."
+                )
+                targets_missing_years = True
+
+        if not os.path.exists(ref_path) or not os.path.exists(targets_path) or targets_missing_years:
             print(f"Intermediate files not found — running Steps A+B for {rcp}...")
             wind_ref_raw, wind_targets_raw = get_simulated_wind_data(rcp, ref_year, target_years, climate_3h_11km_dir)
 

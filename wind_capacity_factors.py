@@ -55,8 +55,9 @@ def main(overrides: dict = None):
     os.environ["OPENBLAS_NUM_THREADS"] = os.environ.get("OPENBLAS_NUM_THREADS", "1")
     os.environ["NUMEXPR_NUM_THREADS"] = os.environ.get("NUMEXPR_NUM_THREADS", "1")
 
-    dask_workers = config.get("processing", {}).get("dask_num_workers", 4)
-    dask_threads = config.get("processing", {}).get("dask_threads_per_worker", 9)
+    perf = config.get("performance", {})
+    dask_workers = perf.get("dask_num_workers", 4)
+    dask_threads = perf.get("dask_threads_per_worker", 9)
     dask.config.set({"logging.distributed": "error"})
     dask.config.set(num_workers=dask_workers, threads_per_worker=dask_threads)
     dask.config.set({"array.chunk-size": "400MiB"})

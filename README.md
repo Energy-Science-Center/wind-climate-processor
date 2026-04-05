@@ -7,7 +7,7 @@ The full pipeline runs in five sequential stages, all driven by a **single entry
 
 ## 1. Quick Start
 
-Enable the stages you want to run in `modules_playlist/run_pipeline.toml`:
+Enable the stages you want to run in `modules_playlist/run_pipeline_new.toml`:
 
 ```toml
 [run]
@@ -22,10 +22,13 @@ Set the shared processing parameters:
 
 ```toml
 [processing]
-scenarios    = ["rcp26"]          # RCP scenarios — e.g. ["rcp26", "rcp85"]
-target_years = [2030, 2040, 2050] # future years for Stage 1 downscaling
-strgrid      = "strgrid2017"      # options: strgrid2017 | strgrid2040
+scenarios    = ["rcp26"]           # RCP scenarios: rcp26 | rcp85
+target_years = [2030, 2039, 2050]  # future years for Stage 1 downscaling
+ref_year     = 2016                # climate model reference year for QDM
+turbine_type = "E-92/2350"         # E-82/2300 | E-92/2350 | V90/2000 | V112/3300
+strgrid      = "strgrid2017"       # strgrid2017 | strgrid2040
 placement_masks = ["CH3Div_pa_current_adjusted__Wind_Szenario3"]
+single_mask  = false               # true = only first mask (for testing)
 ```
 
 Then run from the repo root:
@@ -69,8 +72,6 @@ Stage 5  export_nexuse_files       Node NetCDFs
 
 ### Stage 1 — Bias correction (`wind_bias_correction.py`)
 
-Config: `modules_playlist/climate_wind_downscaling.toml`
-
 Takes 3-hourly climate model wind speeds at 100 m on a coarse regional grid (~11 km) and corrects
 them to match the statistical distribution of high-resolution historical observations
 using **Quantile Delta Mapping (QDM)**.
@@ -86,16 +87,6 @@ using **Quantile Delta Mapping (QDM)**.
 
 Steps B and C write intermediate NetCDFs and are skipped on re-runs if files already exist.
 
-**Key config parameters:**
-
-```toml
-[processing]
-rcp          = "rcp85"    # options: rcp26 | rcp85
-ref_year     = 2016       # climate model year used as historical baseline
-target_years = [2030]     # future years to bias-correct
-n_quantiles  = 100        # number of quantiles for QDM
-```
-
 **Inputs:**
 
 | Input | Description |
@@ -106,8 +97,6 @@ n_quantiles  = 100        # number of quantiles for QDM
 ---
 
 ### Stage 2 — Wind power conversion (`wind_capacity_factors.py`)
-
-Config: `modules_playlist/compute_wind_power.toml`
 
 Reads bias-corrected wind speed NetCDFs and applies a **turbine power curve** to produce
 hourly capacity factor profiles (0–1) for every grid cell at ~250 m resolution.
@@ -127,8 +116,6 @@ Default turbine: **E-92/2350** (2.35 MW Enercon).
 
 ### Stage 3 — Turbine placement (`wind_turbine_placement.py`)
 
-Config: `modules_playlist/wind_turbine_placement.toml`
-
 Places turbines on each combined mask TIF using the climate mean capacity factor raster. One run per mask × RCP combination.
 
 **Placement algorithm:**
@@ -146,8 +133,6 @@ Places turbines on each combined mask TIF using the climate mean capacity factor
 ---
 
 ### Stage 4 — Node aggregation (`wind_node_nc.py`)
-
-Config: `modules_playlist/wind_node_nc.toml`
 
 Aggregates turbine placements from Stage 3 into node-level NetCDF files for each Nexus-E scenario year.
 
@@ -170,41 +155,21 @@ Within each group, hourly profiles are averaged with turbine-count weights and t
 "2050" = 2050
 ```
 
-**Performance knobs** (for the PSL server):
-
-```toml
-[performance]
-available_ram_gb = 400   # load full year slices into RAM for fast numpy indexing
-dask_threads     = 36    # 2× Xeon Gold 6154, 36 physical cores
-```
-
 **Output:** `data/3_final_files/wind/wind_node_nc/node_dict_{mask}_{rcp}_{nexus_year}.nc`
 
 NetCDF schema (dims: `node × bin × time`): `N`, `P`, `CF_mean`, `E_ann`, `hourly_profile`.
 
-Set `create_summary = true` to generate a cross-scenario Excel and stacked bar plots in `data/2_intermediate_files/wind/node_nc_validation/`.
+A cross-scenario Excel summary and stacked bar plots are always written to `data/2_intermediate_files/wind/node_nc_validation/`.
 
 ---
 
 ### Stage 5 — Nexus-E export (`export_nexuse_files.py`)
-
-Config: `modules_playlist/wind_node_nc_to_nexus_csv.toml`
 
 Converts all node-level NetCDF files from Stage 4 into the two CSV files Nexus-E needs.
 
 **profiles.csv** — one column per `(node, bin)` with non-zero capacity, scaled to MWh. Profile names follow `CH_RES_Wind_Cd1_cat{cat}_{index}`. Leap day removed (8784 → 8760 h).
 
 **gens.csv** — one row per generator per target year. Metadata from `gensTemplate.csv`. Node codes looked up from `nodeCodes_{strgrid}.xlsx`. Annualised investment and fixed O&M costs read from cost data CSVs using WACC and lifetime per technology.
-
-**Key config parameters:**
-
-```toml
-[processing]
-strgrid = "strgrid2040"
-
-[costs]
-cost_scenario = "Reference"   # Low | Reference | High
-```
 
 **Output per NC file:** `data/3_final_files/nexuse/wind/{nc_stem}/profiles.csv` + `gens.csv`
 
@@ -249,18 +214,19 @@ data/
 
 ---
 
-## 5. Configuration Files
+## 5. Configuration
 
-| File | Controls |
-|------|---------|
-| `modules_playlist/run_pipeline.toml` | Which stages run, shared `[processing]` and `[paths]` overrides |
-| `modules_playlist/climate_wind_downscaling.toml` | Stage 1 paths, RCP, ref year, target years, n_quantiles |
-| `modules_playlist/compute_wind_power.toml` | Stage 2 paths, turbine type |
-| `modules_playlist/wind_turbine_placement.toml` | Stage 3 paths, CF threshold, distance threshold, pixel shift |
-| `modules_playlist/wind_node_nc.toml` | Stage 4 paths, year_map, RAM/thread budget, strgrid |
-| `modules_playlist/wind_node_nc_to_nexus_csv.toml` | Stage 5 paths, strgrid, cost scenario |
+All pipeline configuration lives in a **single file**: `modules_playlist/run_pipeline_new.toml`.
 
-Parameters set in `run_pipeline.toml` under `[processing]` and `[paths]` are deep-merged on top of each module's own TOML — use this to avoid repeating `scenarios`, `strgrid`, and path overrides across files.
+| Section | Purpose |
+|---------|---------|
+| `[run]` | Toggle which stages execute |
+| `[processing]` | Scenarios, years, turbine type, strgrid, mask filter |
+| `[paths]` | All input, intermediate, and output directories |
+| `[performance]` | Dask workers/threads and RAM budget for fast year-slice loading |
+| `[year_map]` | Maps each Nexus-E target year to the available source year per RCP |
+| `[year_source_override]` | Override specific year mappings (e.g. if a year has missing data) |
+| `[costs]` | Cost scenario for Stage 5: `Low` \| `Reference` \| `High` |
 
 ---
 
@@ -269,8 +235,8 @@ Parameters set in `run_pipeline.toml` under `[processing]` and `[paths]` are dee
 - **Wind speed must be at 100 m.** No height extrapolation is applied. Use `extrapolate_wind_speed()` from `wind.py` if your input is at a different height.
 - **Units:** wind speed in m/s; capacity factor output is 0–1 (normalised, not MW); `profiles.csv` values are in MWh (CF × installed capacity MW).
 - **Skipping stages.** Intermediate files are checked for existence before recomputing — set the relevant `[run]` flags to `false` to skip stages whose outputs already exist.
-- **`single_mask = true`** in `run_pipeline.toml` picks the first `.tif` in `placement_masks_dir` and propagates it through all stages automatically.
-- **Year source override.** If a zarr/NC year has missing data, override the mapping in `run_pipeline.toml`:
+- **`single_mask = true`** picks the first `.tif` in `placement_masks_dir` and propagates it through all stages automatically.
+- **Year source override.** If a source year has missing data, override the mapping in `run_pipeline_new.toml`:
   ```toml
   [year_source_override.rcp26]
   "2050" = 2030   # use 2030 data for nexus year 2050
@@ -291,6 +257,9 @@ Parameters set in `run_pipeline.toml` under `[processing]` and `[paths]` are dee
 
 ---
 
-## Author
+## Authors
 
-Jara Spaete, ETH Zurich / Speed2Zero
+| Contribution | Author |
+|---|---|
+| `wind_bias_correction.py`, `wind_turbine_placement.py`, `wind_node_nc.py`, `export_nexuse_files.py`, `run_pipeline.py` | Jara Spaete, ETH Zurich / Speed2Zero |
+| `wind_capacity_factors.py`, `wind_turbine_utils.py` | Yann Yasser Haddad (integrated into this pipeline) |

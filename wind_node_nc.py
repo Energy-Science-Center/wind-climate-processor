@@ -212,8 +212,7 @@ class NodeDictClimate:
             logging.info("=" * 70)
             self._process_rcp(rcp)
 
-        if self.config.get("processing", {}).get("create_summary", True):
-            self._create_summary_all_datasets()
+        self._create_summary_all_datasets()
 
     # =========================================================================
     # RCP-level processing
@@ -806,7 +805,7 @@ class NodeDictClimate:
           summary  — one row per (year, node_id, cf_bin): N, P_MW, CF_mean, E_GWh
                      (year-specific values from the actual climate time series)
         """
-        validation_dir = self.config["paths"]["validation_dir"]
+        validation_dir = self.config["paths"]["node_nc_validation_dir"]
         os.makedirs(validation_dir, exist_ok=True)
         report_path = os.path.join(validation_dir, f"validation_{placement_name}.xlsx")
 
@@ -848,7 +847,7 @@ class NodeDictClimate:
     def _create_summary_all_datasets(self) -> None:
         """Load all node_dict_*.nc files and write an Excel summary (one row per node/year/bin)."""
         output_dir = self.config["paths"]["node_nc_dir"]
-        validation_dir = self.config["paths"]["validation_dir"]
+        validation_dir = self.config["paths"]["node_nc_validation_dir"]
 
         nc_files = sorted(Path(output_dir).glob("node_dict_*.nc"))
         if not nc_files:

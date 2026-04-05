@@ -1,0 +1,81 @@
+# =============================================================================
+# Pipeline run control
+# =============================================================================
+[run]
+downscale_wind         = true    # Stage 1: QDM bias correction → wind_speed_100m_downscaled_{rcp}.nc
+compute_wind_power     = true    # Stage 2: power curve lookup  → wind_power_{rcp}.nc
+wind_turbine_placement = false   # Stage 3: turbine placement   → turbine_placement_{mask}_{rcp}.geojson
+wind_node_nc           = false   # Stage 4: node aggregation    → node_dict_{mask}_{rcp}.nc
+export_nexuse_files    = false   # Stage 5: Nexus-E export      → profiles.csv + gens.csv
+
+# =============================================================================
+# Processing parameters (shared across all steps)
+# =============================================================================
+[processing]
+scenarios    = ["rcp26"]           # RCP scenarios to run: rcp26 | rcp85
+target_years = [2030, 2039, 2050]  # years to bias-correct (Stage 1 only)
+ref_year     = 2016                # climate model reference year for QDM (Stage 1)
+turbine_type = "E-92/2350"         # power curve: E-82/2300 | E-92/2350 | V90/2000 | V112/3300
+strgrid      = "strgrid2017"       # node grid: strgrid2017 | strgrid2040
+
+# Turbine placement mask filter (Stages 3–5)
+placement_masks = ["CH3Div_pa_current_adjusted__Wind_Szenario3"]
+single_mask     = false            # true = only first mask (for testing)
+
+# =============================================================================
+# All data paths
+# =============================================================================
+[paths]
+# --- external repos (machine-specific) ---
+strgrid_dir           = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/strgrid"
+placement_masks_dir   = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/combined_mask/EPSG_4326_combined_masks"
+gensTemplate          = "H:/repos/s2z_BIO2NexusE/data/1_input/nexuse/gensTemplate.csv"
+municipalities_shp    = "H:/repos/s2z_BIO2NexusE/data/1_input/switzerland/municipality_js/municipality_js.shp"
+cost_data_dir         = "H:/repos/s2z_BIO2NexusE/modules/wind/cost_data"
+
+# --- inputs ---
+climate_3h_11km_dir     = "data/1_inputs/climate_wind/wind_speed_3h_11km"
+wind_historical_tif_dir = "data/1_inputs/historical/historical/WindTopo_windspeed_100m_res5x"
+wind_topo_mask          = "data/1_inputs/historical/historical/WindTopo_windspeed_100m_res5x/CH_OREES_mask_2016_1h_quarterPx_2016010100_2016010105_vel_resX5_wt_100.tif"
+
+# --- intermediates ---
+wind_historical_nc_dir   = "data/1_inputs/climate_wind/historical_high_temporal_spatial_resolution"
+wind_downscaled_dir      = "data/1_inputs/climate_wind/downscaled_data"
+wind_capacity_factor_dir = "data/1_inputs/climate_wind/capacity_factor_1h_250m"
+climate_cf_mean_tif_dir  = "data/2_intermediate_files/wind/climate_cf_mean"
+turbine_placement_validation_dir = "data/2_intermediate_files/wind/turbine_placement/validation"
+node_nc_validation_dir           = "data/2_intermediate_files/wind/node_nc_validation"
+
+# --- outputs ---
+turbine_placement_geojson_dir = "data/3_final_files/wind/turbine_placement/geojson"
+node_nc_dir                   = "data/3_final_files/wind/wind_node_nc"
+nexuse_csv_dir                = "data/3_final_files/nexuse/wind"
+
+# =============================================================================
+# Hardware / performance
+# =============================================================================
+[performance]
+dask_num_workers        = 4    # wind_capacity_factors.py: workers
+dask_threads_per_worker = 9    # wind_capacity_factors.py: threads per worker
+dask_threads            = 36   # wind_node_nc.py: total dask threads
+available_ram_gb        = 400  # wind_node_nc.py: RAM budget for fast year-slice loading
+
+# =============================================================================
+# Year mapping: nexus_year → source_year in capacity factor NC
+# =============================================================================
+[year_map.rcp26]
+"2030" = 2030
+"2040" = 2039
+"2050" = 2050
+
+[year_map.rcp85]
+"2030" = 2030
+"2040" = 2042
+"2050" = 2048
+
+
+# =============================================================================
+# Cost scenario (export_nexuse_files step)
+# =============================================================================
+[costs]
+cost_scenario = "Reference"    # Low | Reference | High
