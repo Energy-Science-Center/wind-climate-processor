@@ -28,12 +28,6 @@ REF_HEIGTH_100 = 100  # m
 REF_HEIGTH_150 = 150  # m
 TARGET_HEIGHT_10 = 10  # m
 
-CLIMATE_DIR = "data/1_inputs/climate_wind/wind_speed_3h_11km"
-WIND_CLIMATE_INTERMEDIATE_DIR = "data/1_inputs/climate_wind/historical_high_temporal_spatial_resolution"
-WIND_HISTORICAL_DIR = "data/1_inputs/historical/historical/WindTopo_windspeed_100m_res5x"
-WIND_HISTORICAL_SUMMARY_FILE = f"{WIND_CLIMATE_INTERMEDIATE_DIR}/WindTopo_windspeed_100m_res5x.nc"
-WIND_DOWNSCALED_DIR = "data/1_inputs/climate_wind/downscaled_data"
-
 
 def _deep_merge(base: dict, overrides: dict) -> dict:
     for k, v in overrides.items():
@@ -50,13 +44,13 @@ def load_config():
         return tomllib.load(f)
 
 
-def get_simulated_wind_data(rcp, year_ref, years_target):
+def get_simulated_wind_data(rcp, year_ref, years_target, climate_3h_11km_dir):
     """
     Get simulated wind data for a specific RCP scenario.
     Returns the wind100m DataArray for the year 2018.
     """
     # Load datasets
-    file_100 = os.path.join(CLIMATE_DIR, "wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_" + rcp + "_v2.nc")
+    file_100 = os.path.join(climate_3h_11km_dir, "wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_" + rcp + ".nc")
 
     ds_100 = xr.open_dataset(file_100)
 
@@ -229,13 +223,13 @@ def extract_historical_wind_speed_one_file(file_path, mapping_info):
     return da
 
 
-def extract_historical_wind_data(wind_ref, save_to_file=None):
+def extract_historical_wind_data(wind_ref, wind_historical_tif_dir, wind_historical_nc_path, save_to_file=None):
     """
     Extract historical wind speed data from multiple GeoTIFF files and map them to a reference grid."""
 
     ########### 1. List all files
     file_list = sorted([
-        os.path.join(WIND_HISTORICAL_DIR, f) for f in os.listdir(WIND_HISTORICAL_DIR)
+        os.path.join(wind_historical_tif_dir, f) for f in os.listdir(wind_historical_tif_dir)
         if f.endswith(".tif")
     ])
 
@@ -244,7 +238,7 @@ def extract_historical_wind_data(wind_ref, save_to_file=None):
     ############# 2. Create mapping_info to map historical grid points to simulated grid points
     sample_file = file_list[0]
     mapping_info = get_point_mapping_simulated_to_observed_new(sample_file, wind_ref)
-    check_mapping_accuracy(sample_file, wind_ref, mapping_info)
+    check_mapping_accuracy(sample_file, wind_ref, mapping_info, wind_historical_nc_dir=os.path.dirname(wind_historical_nc_path))
 
     ############ 3. Loop through all files and extract hourly data
     all_dataarrays = []
@@ -271,7 +265,7 @@ def extract_historical_wind_data(wind_ref, save_to_file=None):
         print(f"Trimmed wind observations shape: {wind_obs_trimmed.shape}")
         print(f"Trimmed wind observations: {wind_obs_trimmed}")
 
-        wind_obs_trimmed.to_netcdf(WIND_HISTORICAL_SUMMARY_FILE, encoding={
+        wind_obs_trimmed.to_netcdf(wind_historical_nc_path, encoding={
             "wind_obs": {
                 "zlib": True,
                 "complevel": 5,
@@ -282,7 +276,7 @@ def extract_historical_wind_data(wind_ref, save_to_file=None):
     return wind_obs_all
 
 
-def check_mapping_accuracy(tiff_path, sim_data, mapping):
+def check_mapping_accuracy(tiff_path, sim_data, mapping, wind_historical_nc_dir):
     """
     Plot simulated grid points and matched observation grid points to verify spatial alignment.
     """
@@ -379,7 +373,7 @@ def check_mapping_accuracy(tiff_path, sim_data, mapping):
     plt.tight_layout()
     
     # Save file
-    plt.savefig(f"{WIND_CLIMATE_INTERMEDIATE_DIR}/mapping_accuracy_check.png", dpi=300, bbox_inches='tight')
+    plt.savefig(f"{wind_historical_nc_dir}/mapping_accuracy_check.png", dpi=300, bbox_inches='tight')
     logging.info(f"Mapping accuracy check saved")
     
     # Print some statistics
@@ -509,12 +503,20 @@ def main(overrides: dict = None):
         _deep_merge(config, overrides)
 
     proc = config.get("processing", {})
+    paths = config.get("paths", {})
     # Accept either pipeline-style 'scenarios' list or standalone 'rcp' string
     scenarios = proc.get("scenarios") or [proc.get("rcp", "rcp85")]
     ref_year = proc.get("ref_year", 2016)
     target_years = proc.get("target_years", [2030])
 
-    os.makedirs(WIND_DOWNSCALED_DIR, exist_ok=True)
+    climate_3h_11km_dir = paths.get("climate_3h_11km_dir", "data/1_inputs/climate_wind/wind_speed_3h_11km")
+    wind_historical_tif_dir = paths.get("wind_historical_tif_dir", "data/1_inputs/historical/historical/WindTopo_windspeed_100m_res5x")
+    wind_historical_nc_dir = paths.get("wind_historical_nc_dir", "data/1_inputs/climate_wind/historical_high_temporal_spatial_resolution")
+    wind_historical_nc_path = os.path.join(wind_historical_nc_dir, "WindTopo_windspeed_100m_res5x.nc")
+    wind_downscaled_dir = paths.get("wind_downscaled_dir", "data/1_inputs/climate_wind/downscaled_data")
+
+    os.makedirs(wind_historical_nc_dir, exist_ok=True)
+    os.makedirs(wind_downscaled_dir, exist_ok=True)
 
     for rcp in scenarios:
         logging.info(f"Downscaling: scenario={rcp}, years={target_years}")
@@ -522,11 +524,11 @@ def main(overrides: dict = None):
         nc_enc = {"zlib": True, "complevel": 5, "dtype": "float32", "_FillValue": -9999.0}
 
         # Step A+B: build wind_simh (simulated historical) and wind_simp (simulated projected) if not present
-        ref_path = f"{WIND_CLIMATE_INTERMEDIATE_DIR}/wind_simh_1h_{rcp}.nc"
-        targets_path = f"{WIND_CLIMATE_INTERMEDIATE_DIR}/wind_simp_1h_{rcp}.nc"
+        ref_path = os.path.join(wind_historical_nc_dir, f"wind_simh_1h_{rcp}.nc")
+        targets_path = os.path.join(wind_historical_nc_dir, f"wind_simp_1h_{rcp}.nc")
         if not os.path.exists(ref_path) or not os.path.exists(targets_path):
             print(f"Intermediate files not found — running Steps A+B for {rcp}...")
-            wind_ref_raw, wind_targets_raw = get_simulated_wind_data(rcp, ref_year, target_years)
+            wind_ref_raw, wind_targets_raw = get_simulated_wind_data(rcp, ref_year, target_years, climate_3h_11km_dir)
 
             print(f"Interpolating reference year {ref_year} to hourly...")
             wind_ref_hourly = interpolate_to_hourly(wind_ref_raw, ref_year)
@@ -544,15 +546,15 @@ def main(overrides: dict = None):
             print(f"Saved: {targets_path}")
 
         # Step C: build wind_obs if not present
-        if not os.path.exists(WIND_HISTORICAL_SUMMARY_FILE):
+        if not os.path.exists(wind_historical_nc_path):
             print("Historical summary not found — running Step C...")
             wind_ref_tmp = xr.open_dataset(ref_path)
-            extract_historical_wind_data(wind_ref_tmp["wind100m"], save_to_file=True)
-            print(f"Saved: {WIND_HISTORICAL_SUMMARY_FILE}")
+            extract_historical_wind_data(wind_ref_tmp["wind100m"], wind_historical_tif_dir, wind_historical_nc_path, save_to_file=True)
+            print(f"Saved: {wind_historical_nc_path}")
 
         print("Loading datasets...")
         try:
-            wind_obs = xr.open_dataset(WIND_HISTORICAL_SUMMARY_FILE)
+            wind_obs = xr.open_dataset(wind_historical_nc_path)
             wind_targets = xr.open_dataset(targets_path)
             wind_ref = xr.open_dataset(ref_path)
             print("All datasets loaded successfully")
@@ -652,7 +654,7 @@ def main(overrides: dict = None):
 
         if corrected_years:
             wind_all_years = xr.concat(corrected_years, dim="time").to_dataset(name="wind100m")
-            out_path = f"{WIND_DOWNSCALED_DIR}/wind_speed_100m_downscaled_{rcp}.nc"
+            out_path = os.path.join(wind_downscaled_dir, f"wind_speed_100m_downscaled_{rcp}.nc")
             wind_all_years.to_netcdf(
                 out_path,
                 encoding={

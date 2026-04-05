@@ -46,7 +46,9 @@ def main(overrides: dict = None):
         _deep_merge(config, overrides)
 
     scenarios = config.get("processing", {}).get("scenarios", ["rcp85"])
-    path_data_processed = Path(config.get("paths", {}).get("path_data_processed", "data/1_inputs/climate_wind"))
+    paths = config.get("paths", {})
+    wind_downscaled_dir = Path(paths.get("wind_downscaled_dir", "data/1_inputs/climate_wind/downscaled_data"))
+    wind_capacity_factor_dir = Path(paths.get("wind_capacity_factor_dir", "data/1_inputs/climate_wind/capacity_factor_1h_250m"))
 
     os.environ["OMP_NUM_THREADS"] = os.environ.get("OMP_NUM_THREADS", "1")
     os.environ["MKL_NUM_THREADS"] = os.environ.get("MKL_NUM_THREADS", "1")
@@ -63,22 +65,19 @@ def main(overrides: dict = None):
         turbine: compute_smooth_power_curve(turbine) for turbine in CH_TURBINES
     }
 
-    turbine_type = "E-92/2350"
-    path_wind_100m = path_data_processed / "downscaled_data"
+    turbine_type = config.get("processing", {}).get("turbine_type", "E-92/2350")
+    wind_capacity_factor_dir.mkdir(parents=True, exist_ok=True)
 
     for climate_scenario in scenarios:
         print(f"\nLoading wind data for {climate_scenario}...")
 
-        nc_file = path_wind_100m / f"wind_speed_100m_downscaled_{climate_scenario}.nc"
+        nc_file = wind_downscaled_dir / f"wind_speed_100m_downscaled_{climate_scenario}.nc"
         if not nc_file.exists():
             print(f"File not found: {nc_file}. Skipping.")
             continue
 
         ds_wind = xr.open_dataset(nc_file).chunk(BC_SUBDAILY_CHUNKS)
         wind_var = list(ds_wind.data_vars.keys())[0]
-
-        output_path_root = path_data_processed / "capacity_factor_1h_250m"
-        output_path_root.mkdir(parents=True, exist_ok=True)
 
         # Build valid spatial mask from first timestep — consistent with
         # wind_bias_correction.py which encodes invalid pixels as NaN
@@ -124,7 +123,7 @@ def main(overrides: dict = None):
             )
 
             nc_encoding = {var_name: NC_ENCODING_DEFAULTS}
-            output_path = output_path_root / f"wind_power_{climate_scenario}.nc"
+            output_path = wind_capacity_factor_dir / f"wind_power_{climate_scenario}.nc"
             da_power_full.to_dataset(name=var_name).to_netcdf(output_path, encoding=nc_encoding)
             print(f"Saved: {output_path}")
 

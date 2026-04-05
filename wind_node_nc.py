@@ -55,16 +55,7 @@ except ModuleNotFoundError:
 
 
 # =============================================================================
-# Year mapping: nexus_year → zarr_year
-# Maps each Nexus-E scenario year to the zarr year whose data to use.
-# Can be overridden per RCP via [year_source_override.<rcp>] in run_pipeline.toml.
-# (TOML does not support integer keys, so the base map is kept as a Python constant)
 # =============================================================================
-
-YEAR_MAP: Dict[str, Dict[int, int]] = {
-    "rcp26": {2030: 2030, 2040: 2039, 2050: 2050},  # nexus_year → zarr_year
-    "rcp85": {2030: 2030, 2040: 2042, 2050: 2048},
-}
 
 # Set True to log warnings for turbines/cells with all-NaN profiles.
 # Adds a small overhead (np.all over the profile matrix) — disable for production runs.
@@ -227,7 +218,7 @@ class NodeDictClimate:
 
         # 2. Load pre-computed shifted mean CF TIF (produced by wind_turbine_placement.py)
         cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
-        mean_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}_shifted.tif")
+        mean_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}.tif")
         logging.info(f"Loading mean CF TIF: {mean_tif}")
         da_mean_tif = rxr.open_rasterio(mean_tif, masked=True).squeeze("band", drop=True)
         # Rename x/y → lon/lat to match zarr convention used in KDTree below
@@ -267,7 +258,11 @@ class NodeDictClimate:
         else:
             logging.info(f"Found {len(geojson_files)} placement file(s) for {rcp}")
 
-        year_map = dict(YEAR_MAP[rcp])  # {nexus_year → zarr_year}
+        # Load year_map from toml: string keys → int values, convert to {int: int}
+        year_map_raw = self.config.get("year_map", {}).get(rcp, {})
+        if not year_map_raw:
+            raise ValueError(f"No year_map defined for {rcp} in wind_node_nc.toml")
+        year_map = {int(k): v for k, v in year_map_raw.items()}
 
         # Apply year_source_override from run_pipeline.toml if present
         # Format: [year_source_override.<rcp>] with string keys, e.g. "2050" = 2030
@@ -280,6 +275,22 @@ class NodeDictClimate:
                     f"(default was zarr {year_map[nexus_yr]})"
                 )
                 year_map[nexus_yr] = zarr_yr_override
+
+        # Filter to years actually present in the dataset
+        available_years = set(da["time"].dt.year.values)
+        full_year_map = dict(year_map)
+        year_map = {
+            nexus_yr: zarr_yr
+            for nexus_yr, zarr_yr in year_map.items()
+            if zarr_yr in available_years
+        }
+        skipped = {ny: zy for ny, zy in full_year_map.items() if zy not in available_years}
+        if skipped:
+            logging.warning(
+                f"Skipping nexus years {list(skipped.keys())} — "
+                f"source years {list(skipped.values())} not found in dataset"
+            )
+        logging.info(f"Years to process: {year_map}")
 
         for geojson_file in geojson_files:
             placement_name = geojson_file.stem.replace("turbine_placement_", "")
@@ -323,17 +334,17 @@ class NodeDictClimate:
     def _load_zarr_aligned(self, rcp: str) -> xr.DataArray:
         """Load capacity factor dataset for RCP (nc or zarr), crop to Switzerland, apply coordinate shift."""
         paths = self.config["paths"]
-        var_name = self.config["processing"].get("zarr_var_name", "E-92_2350")
-        base_dir = paths["zarr_dir"]
+        base_dir = paths["wind_capacity_factor_dir"]
         nc_path = os.path.join(base_dir, f"wind_power_{rcp}.nc")
         zarr_path = os.path.join(base_dir, f"wind_power_{rcp}.zarr")
 
         if os.path.exists(nc_path):
             logging.info(f"Loading nc: {nc_path}")
-            ds = xr.open_dataset(nc_path, chunks="auto")
+            ds = xr.open_dataset(nc_path, chunks={})
         else:
             logging.info(f"Loading zarr: {zarr_path}")
-            ds = xr.open_zarr(zarr_path, chunks="auto")
+            ds = xr.open_zarr(zarr_path, chunks={})
+        var_name = list(ds.data_vars)[0]
         da = ds[var_name]
 
         # Crop to Switzerland
@@ -618,7 +629,7 @@ class NodeDictClimate:
           time : hour-of-year index 0..8759
           bin  : CF-bin labels (cat1..cat5)
         """
-        output_dir = self.config["paths"]["output_dir"]
+        output_dir = self.config["paths"]["node_nc_dir"]
         os.makedirs(output_dir, exist_ok=True)
         nc_path = os.path.join(output_dir, f"node_dict_{base_name}.nc")
 
@@ -711,7 +722,7 @@ class NodeDictClimate:
         One row per (node_id, year, cf_bin).
         Columns: node_id, year, cf_bin, N, P_MW, CF_mean, E_ann_GWh, h0001..h8760
         """
-        output_dir = self.config["paths"]["output_dir"]
+        output_dir = self.config["paths"]["node_nc_dir"]
         os.makedirs(output_dir, exist_ok=True)
         csv_path = os.path.join(output_dir, f"wind_nexus_{base_name}.csv")
 
@@ -800,7 +811,7 @@ class NodeDictClimate:
 
     def _create_summary_all_datasets(self) -> None:
         """Load all node_dict_*.nc files and write an Excel summary (one row per node/year/bin)."""
-        output_dir = self.config["paths"]["output_dir"]
+        output_dir = self.config["paths"]["node_nc_dir"]
         validation_dir = self.config["paths"]["validation_dir"]
 
         nc_files = sorted(Path(output_dir).glob("node_dict_*.nc"))

@@ -1,9 +1,9 @@
 [run]
-downscale_wind         = true   # Stage 1: QDM bias correction → *_final.nc
-compute_wind_power     = true   # Stage 2: power curve lookup  → wind_power_{rcp}.zarr
+downscale_wind         = false   # Stage 1: QDM bias correction → *_final.nc
+compute_wind_power     = false  # Stage 2: power curve lookup  → wind_power_{rcp}.zarr
 wind_turbine_placement = false
-wind_node_nc           = false
-export_nexuse_files    = false
+wind_node_nc           = true
+export_nexuse_files    = true
 
 [processing]
 scenarios    = ["rcp26"]         # RCP scenarios to run  (e.g. ["rcp26", "rcp85"])
@@ -14,7 +14,8 @@ strgrid      = "strgrid2017"     # options: strgrid2017 | strgrid2040
 # Mask folder: H:/repos/nexus-e-framework/.../EPSG_4326_combined_masks/
 # Use the file stem (no extension, no path), e.g.: wind_turbine_placement : reads  <stem>.tif
 
-placement_masks = ["CH3Div_pa_current_adjusted__Wind_Szenario3", "CH3Div_pa_current_adjusted__WindStrict_Szenario3", "CH3Div_pa_target_adjusted__Wind_Szenario3", "CH3Div_pa_target_adjusted__WindStrict_Szenario3"] 
+#placement_masks = ["CH3Div_pa_current_adjusted__Wind_Szenario3", "CH3Div_pa_current_adjusted__WindStrict_Szenario3", "CH3Div_pa_target_adjusted__Wind_Szenario3", "CH3Div_pa_target_adjusted__WindStrict_Szenario3"] 
+placement_masks = ["CH3Div_pa_current_adjusted__Wind_Szenario3"] 
 
 [paths]
 strgrid_dir  = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/strgrid"
@@ -26,4 +27,4 @@ strgrid_dir  = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/
 # rcp26: zarr year 2050 has missing hours 2920-5839 (≈ May–Sep, 33% of year).
 # Workaround: use zarr year 2030 data for nexus year 2050 until fixed.
 [year_source_override.rcp26]
-"2050" = 2030
+# "2050" = 2030

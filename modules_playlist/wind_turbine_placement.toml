@@ -20,21 +20,20 @@ municipalities_shp     = "H:/repos/s2z_BIO2NexusE/data/1_input/switzerland/munic
 climate_cf_mean_tif_dir = "data/2_intermediate_files/wind/climate_cf_mean"
 output_validation_dir   = "data/2_intermediate_files/wind/turbine_placement/validation"
 # One sub-folder per RCP is created automatically
-output_geojson_dir      = "data/3_final_files/wind/turbine_placement/geojson"
+turbine_placement_geojson_dir = "data/3_final_files/wind/turbine_placement/geojson"
 
 [processing]
 scenarios    = ["rcp26"]
 strgrid      = "strgrid2017"   # options: strgrid2017 | strgrid2040
+resample_to_mask_resolution = true     # true = resample shifted CF TIF to placement mask resolution before placement
+
+
+#### TESTING Options
 only_reshift = false                    # true = only re-apply pixel shift, skip full placement
 single_mask  = false                    # true = process only the first mask TIF
-resample_to_mask_resolution = true     # true = resample shifted CF TIF to placement mask resolution before placement
+
 # single_year = 2030   # uncomment to restrict zarr to a single year
-
-# Pixel shift per RCP — positive = east/north
-[pixel_shift.rcp26]
-dx = 5
-dy = 0
-
-[pixel_shift.rcp85]
-dx = 0
-dy = 0
+# Pixel shift per RCP — positive = east/north (optional, omit or set to 0 if no shift needed)
+# [pixel_shift.rcp26]
+# dx = 0
+# dy = 0

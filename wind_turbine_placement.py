@@ -206,7 +206,7 @@ class WindTurbinePlacement:
 
     def _create_output_directories(self, rcp: str) -> None:
         paths = self.config["paths"]
-        Path(os.path.join(paths["output_geojson_dir"], rcp)).mkdir(parents=True, exist_ok=True)
+        Path(os.path.join(paths["turbine_placement_geojson_dir"], rcp)).mkdir(parents=True, exist_ok=True)
         Path(os.path.join(paths["output_validation_dir"], rcp)).mkdir(parents=True, exist_ok=True)
         logging.info(f"Output directories ready for {rcp}")
  
@@ -330,7 +330,6 @@ class WindTurbinePlacement:
         """
         paths = self.config["paths"]
         cf_dir = paths["climate_cf_zarr_dir"]
-        var_name = self.config["rcps"].get("zarr_var_name", "E-92_2350")
         nc_path = os.path.join(cf_dir, f"wind_power_{rcp}.nc")
         zarr_path = os.path.join(cf_dir, f"wind_power_{rcp}.zarr")
 
@@ -347,6 +346,7 @@ class WindTurbinePlacement:
         else:
             logging.info(f"  zarr: {zarr_path}")
             ds = xr.open_zarr(zarr_path, chunks="auto")
+        var_name = list(ds.data_vars)[0]
         da = ds[var_name]
         logging.info(f"  Zarr shape: {da.shape}")
 
@@ -705,7 +705,7 @@ class WindTurbinePlacement:
     def _save_geojson(
         self, mask_name: str, rcp: str, gdf_placed: gpd.GeoDataFrame
     ) -> None:
-        out_dir = os.path.join(self.config["paths"]["output_geojson_dir"], rcp)
+        out_dir = os.path.join(self.config["paths"]["turbine_placement_geojson_dir"], rcp)
         path = os.path.join(out_dir, f"turbine_placement_{mask_name}.geojson")
         gdf_placed.to_file(path, driver="GeoJSON")
         logging.info(f"Saved GeoJSON: {path}")

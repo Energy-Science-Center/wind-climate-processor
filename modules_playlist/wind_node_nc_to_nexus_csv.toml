@@ -7,7 +7,7 @@ author = "Jara Spaete"
 [paths]
 # --- inputs ---
 # Folder containing node_dict_*.nc files (output of wind_node_nc.py)
-nc_folder              = "data/3_final_files/wind/wind_node_nc"
+node_nc_dir            = "data/3_final_files/wind/wind_node_nc"
 # Generator template row (CSV, same format as BIO2NexusE gensTemplate)
 gensTemplate           = "H:/repos/s2z_BIO2NexusE/data/1_input/nexuse/gensTemplate.csv"
 # Node codes lookup (Excel, Sheet1, same format as BIO2NexusE)
@@ -15,7 +15,7 @@ strgrid_dir            = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_p
 
 # --- outputs ---
 # One sub-folder per NC file is created: output_dir/{nc_stem}/profiles.csv + gens.csv
-output_dir             = "data/3_final_files/nexuse/wind"
+nexuse_csv_dir         = "data/3_final_files/nexuse/wind"
 
 [processing]
 strgrid = "strgrid2040"   # options: strgrid2017 | strgrid2040

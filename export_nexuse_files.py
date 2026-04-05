@@ -582,12 +582,12 @@ def main(overrides: dict = None) -> None:
 
     # --- NC folder ---
     paths_cfg = config.get("paths", {})
-    nc_folder = paths_cfg.get("nc_folder")
-    if not nc_folder:
-        raise ValueError("Missing paths.nc_folder in TOML config")
-    nc_files = sorted(Path(nc_folder).glob("node_dict_*.nc"))
+    node_nc_dir = paths_cfg.get("node_nc_dir")
+    if not node_nc_dir:
+        raise ValueError("Missing paths.node_nc_dir in TOML config")
+    nc_files = sorted(Path(node_nc_dir).glob("node_dict_*.nc"))
     if not nc_files:
-        raise ValueError(f"No node_dict_*.nc files found in: {nc_folder}")
+        raise ValueError(f"No node_dict_*.nc files found in: {node_nc_dir}")
     allowed_masks = config.get("processing", {}).get("placement_masks")
     if allowed_masks:
         nc_files = [
@@ -599,9 +599,9 @@ def main(overrides: dict = None) -> None:
         logging.info(f"Found {len(nc_files)} NC files")
 
     # --- Output directory ---
-    output_dir = paths_cfg.get("output_dir")
+    output_dir = paths_cfg.get("nexuse_csv_dir")
     if not output_dir:
-        raise ValueError("Missing paths.output_dir in TOML config")
+        raise ValueError("Missing paths.nexuse_csv_dir in TOML config")
     os.makedirs(output_dir, exist_ok=True)
 
     # --- Templates ---
