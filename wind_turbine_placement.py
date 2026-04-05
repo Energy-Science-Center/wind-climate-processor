@@ -9,7 +9,7 @@ Places wind turbines on combined land-use masks using per-RCP climate mean CF TI
 Follows the same class-based structure as wind_turbine_placement_v2 in s2z_BIO2NexusE.
 
 Key differences from s2z_BIO2NexusE:
-- CF raster is derived from climate zarr datasets (one mean TIF per RCP),
+- CF raster is derived from climate capacity factor NC datasets (one mean TIF per RCP),
   not the historic WIND-TOPO TIF.
 - Switzerland crop extent is determined from the WindTopo mask TIF bounds
   (no hardcoded bounding box).
@@ -19,7 +19,7 @@ Key differences from s2z_BIO2NexusE:
 
 Data flow (per RCP):
 1. Derive Switzerland bounding box from WindTopo mask TIF.
-2. Load zarr, crop to CH extent, apply pixel-grid coordinate shift, compute
+2. Load capacity factor NC (zarr fallback), crop to CH extent, compute
    temporal mean CF, save as GeoTIFF (skipped if TIF already exists).
 3. Reproject mean CF TIF to EPSG:2056.
 4. For each mask .tif in placement_masks_dir:
@@ -152,7 +152,7 @@ class WindTurbinePlacement:
     Place wind turbines on combined land-use masks using climate CF TIFs.
 
     For each RCP scenario defined in config:
-    1. Prepare mean CF TIF (computed from zarr, cropped to Switzerland via WindTopo mask TIF).
+    1. Prepare mean CF TIF (computed from capacity factor NC, cropped to Switzerland via WindTopo mask TIF).
     2. Load all .tif masks from placement_masks_dir.
     3. For each mask: greedy unconstrained turbine placement, municipality
        assignment, GeoJSON output and validation report.
@@ -325,11 +325,11 @@ class WindTurbinePlacement:
 
     def _compute_climate_cf_mean_tif(self, rcp: str, out_tif_path: str) -> None:
         """
-        Load climate zarr for *rcp*, crop to Switzerland, compute temporal mean,
-        and save as an unshifted GeoTIFF.
+        Load climate capacity factor NC for *rcp* (zarr fallback), crop to Switzerland,
+        compute temporal mean, and save as a GeoTIFF.
         """
         paths = self.config["paths"]
-        cf_dir = paths["climate_cf_zarr_dir"]
+        cf_dir = paths["wind_capacity_factor_dir"]
         nc_path = os.path.join(cf_dir, f"wind_power_{rcp}.nc")
         zarr_path = os.path.join(cf_dir, f"wind_power_{rcp}.zarr")
 
@@ -348,7 +348,7 @@ class WindTurbinePlacement:
             ds = xr.open_zarr(zarr_path, chunks="auto")
         var_name = list(ds.data_vars)[0]
         da = ds[var_name]
-        logging.info(f"  Zarr shape: {da.shape}")
+        logging.info(f"  Dataset shape: {da.shape}")
 
         # 3. Crop to Switzerland
         da = self._bbox_crop(da, (lat_min, lat_max), (lon_min, lon_max))
@@ -454,7 +454,7 @@ class WindTurbinePlacement:
         shifted_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}_shifted.tif")
 
         if not os.path.exists(mean_tif):
-            logging.info(f"Mean TIF not found for {rcp} — computing from zarr (slow)...")
+            logging.info(f"Mean TIF not found for {rcp} — computing from capacity factor NC...")
             self._compute_climate_cf_mean_tif(rcp, mean_tif)
 
         _shift = self.config.get("pixel_shift", {}).get(rcp, {})

@@ -9,23 +9,23 @@ Creates node-level wind energy NetCDF files from climate scenario CF time series
 Follows the same class-based structure as wind_node_nc in s2z_BIO2NexusE.
 
 Key differences from s2z_BIO2NexusE:
-- Profile source: climate zarr datasets (per RCP/year), not municipality WIND-TOPO NetCDF.
-- Profile assignment: nearest zarr grid cell per turbine location (KDTree on lat/lon).
-- Year handling: YEAR_MAP maps Nexus-E scenario years → available zarr years.
+- Profile source: climate capacity factor NC datasets (per RCP/year), not municipality WIND-TOPO NetCDF.
+- Profile assignment: nearest CF grid cell per turbine location (KDTree on lat/lon).
+- Year handling: year_map (defined in wind_node_nc.toml) maps Nexus-E scenario years → available source years.
 - No CF-profile matching step: actual climate time series are used directly.
 
-Year mapping (zarr_year → nexus_year):
+Year mapping (source_year → nexus_year) — configured in wind_node_nc.toml [year_map]:
     rcp26: {2030: 2030,  2039: 2040,  2050: 2050}
     rcp85: {2030: 2030,  2042: 2040,  2048: 2050}
 
 Data flow (per RCP, per placement GeoJSON):
-1. Load zarr lazily, crop to Switzerland (WindTopo NC bounds), apply coord shift.
+1. Load capacity factor NC lazily, crop to Switzerland (WindTopo NC bounds), apply coord shift if configured.
 2. Compute annual mean CF over all available time → used for CF-bin assignment.
-3. Build KDTree from flattened zarr lat/lon grid.
-4. For each turbine: find nearest zarr cell → store cell index + mean CF.
+3. Build KDTree from flattened CF grid lat/lon.
+4. For each turbine: find nearest CF grid cell → store cell index + mean CF.
 5. Assign CF bin (cat1–cat5) based on annual mean CF.
-6. For each year pair (zarr_year, nexus_year) in YEAR_MAP[rcp]:
-   a. Select zarr year slice, strip leap day if present → 8760h profiles.
+6. For each year pair (source_year, nexus_year) in year_map[rcp]:
+   a. Select year slice, strip leap day if present → 8760h profiles.
    b. Extract profiles for all unique cells at once, distribute to turbines.
    c. Group by (node_id, cf_bin), compute mean profile per group.
    d. Save per-year validation Excel.
@@ -43,6 +43,7 @@ import pandas as pd
 import geopandas as gpd
 import xarray as xr
 import rioxarray as rxr
+import dask
 from pathlib import Path
 from scipy.spatial import KDTree
 from collections import defaultdict
@@ -157,12 +158,12 @@ def _resolve_strgrid_paths(config: dict) -> None:
 
 class NodeDictClimate:
     """
-    Create wind energy NetCDF from climate zarr CF time series.
+    Create wind energy NetCDF from climate scenario CF time series.
 
     For each RCP scenario and turbine placement GeoJSON:
-    - Each turbine is assigned to its nearest zarr grid cell.
+    - Each turbine is assigned to its nearest CF grid cell.
     - Turbines are binned by annual mean CF.
-    - For each year in YEAR_MAP, 8760h hourly profiles are extracted and
+    - For each year in year_map (from toml), 8760h hourly profiles are extracted and
       averaged per (node_id, CF bin) group.
     - Output is saved as NetCDF with dims (node, time, bin).
 
@@ -190,9 +191,16 @@ class NodeDictClimate:
 
         self.turbine_placements: Optional[gpd.GeoDataFrame] = None
 
+        perf = self.config.get("performance", {})
+        self.available_ram_gb: float = perf.get("available_ram_gb", 0)
+        dask_threads: int = perf.get("dask_threads", 0)
+        if dask_threads > 0:
+            dask.config.set(scheduler="threads", num_workers=dask_threads)
+
         logging.info("Initialized NodeDictClimate processor")
         logging.info(f"Turbine capacity: {self.turbine_capacity_mw:.2f} MW")
         logging.info(f"CF bin edges: {self.cf_bin_edges}")
+        logging.info(f"Performance: available_ram_gb={self.available_ram_gb}, dask_threads={dask_threads}")
 
     def process(self) -> None:
         """Run the complete pipeline for all configured RCP scenarios."""
@@ -212,27 +220,27 @@ class NodeDictClimate:
     # =========================================================================
 
     def _process_rcp(self, rcp: str) -> None:
-        """Load zarr for one RCP, then process each placement GeoJSON."""
-        # 1. Load zarr, crop, align
-        da = self._load_zarr_aligned(rcp)
+        """Load capacity factor NC for one RCP, then process each placement GeoJSON."""
+        # 1. Load CF dataset, crop, align
+        da = self._load_cf_aligned(rcp)
 
-        # 2. Load pre-computed shifted mean CF TIF (produced by wind_turbine_placement.py)
+        # 2. Load pre-computed mean CF TIF (produced by wind_turbine_placement.py)
         cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
         mean_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}.tif")
         logging.info(f"Loading mean CF TIF: {mean_tif}")
         da_mean_tif = rxr.open_rasterio(mean_tif, masked=True).squeeze("band", drop=True)
-        # Rename x/y → lon/lat to match zarr convention used in KDTree below
+        # Rename x/y → lon/lat for KDTree below
         da_mean = da_mean_tif.rename({"x": "lon", "y": "lat"})
 
         # 3. Build KDTree from flattened mean TIF grid
-        zarr_lats = da_mean["lat"].values
-        zarr_lons = da_mean["lon"].values
-        lon_grid, lat_grid = np.meshgrid(zarr_lons, zarr_lats)
+        cf_lats = da_mean["lat"].values
+        cf_lons = da_mean["lon"].values
+        lon_grid, lat_grid = np.meshgrid(cf_lons, cf_lats)
         flat_lats = lat_grid.ravel()
         flat_lons = lon_grid.ravel()
         da_mean_flat = da_mean.values.ravel()
         kdtree = KDTree(np.column_stack([flat_lats, flat_lons]))
-        logging.info(f"KDTree built from {len(flat_lats)} zarr grid cells")
+        logging.info(f"KDTree built from {len(flat_lats)} CF grid cells")
 
         # 4. Discover placement GeoJSON files
         # Placements are saved in a per-RCP subfolder by wind_turbine_placement.py
@@ -299,8 +307,8 @@ class NodeDictClimate:
 
             self._load_turbine_placements(str(geojson_file))
 
-            # Assign turbines to zarr cells
-            cell_indices, mean_cf = self._assign_zarr_cells(
+            # Assign turbines to CF grid cells
+            cell_indices, mean_cf = self._assign_cf_cells(
                 kdtree, flat_lats, flat_lons, da_mean_flat
             )
 
@@ -309,11 +317,11 @@ class NodeDictClimate:
 
             # Process each year — collect results before saving
             year_results: Dict[int, Dict] = {}
-            for nexus_year, zarr_year in year_map.items():
-                logging.info(f"  zarr year {zarr_year} → Nexus-E year {nexus_year}")
+            for nexus_year, source_year in year_map.items():
+                logging.info(f"  source year {source_year} → Nexus-E year {nexus_year}")
 
                 turbine_records = self._extract_year_profiles(
-                    da, zarr_year, cell_indices, flat_lats, flat_lons
+                    da, source_year, cell_indices, flat_lats, flat_lons
                 )
 
                 node_cf_bin_dict = self._aggregate_by_node_cf_bin(turbine_records, cf_bins)
@@ -331,8 +339,8 @@ class NodeDictClimate:
     # Data loading
     # =========================================================================
 
-    def _load_zarr_aligned(self, rcp: str) -> xr.DataArray:
-        """Load capacity factor dataset for RCP (nc or zarr), crop to Switzerland, apply coordinate shift."""
+    def _load_cf_aligned(self, rcp: str) -> xr.DataArray:
+        """Load capacity factor dataset for RCP (nc preferred, zarr fallback), crop to Switzerland, apply coordinate shift if configured."""
         paths = self.config["paths"]
         base_dir = paths["wind_capacity_factor_dir"]
         nc_path = os.path.join(base_dir, f"wind_power_{rcp}.nc")
@@ -422,10 +430,10 @@ class NodeDictClimate:
         )
 
     # =========================================================================
-    # Zarr cell assignment
+    # CF grid cell assignment
     # =========================================================================
 
-    def _assign_zarr_cells(
+    def _assign_cf_cells(
         self,
         kdtree: KDTree,
         flat_lats: np.ndarray,
@@ -433,10 +441,10 @@ class NodeDictClimate:
         da_mean_flat: np.ndarray,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """
-        For each turbine find the nearest zarr grid cell (KDTree on lat/lon).
+        For each turbine find the nearest CF grid cell (KDTree on lat/lon).
 
         Returns:
-            cell_indices:  flat zarr-grid index per turbine
+            cell_indices:  flat CF-grid index per turbine
             mean_cf:       annual mean CF at each turbine's assigned cell
         """
         turbine_lats = self.turbine_placements.geometry.y.values
@@ -474,13 +482,13 @@ class NodeDictClimate:
     def _extract_year_profiles(
         self,
         da: xr.DataArray,
-        zarr_year: int,
+        source_year: int,
         cell_indices: np.ndarray,
         flat_lats: np.ndarray,
         flat_lons: np.ndarray,
     ) -> List[Dict]:
         """
-        Extract 8760-hour CF profiles for each turbine's assigned zarr cell.
+        Extract 8760-hour CF profiles for each turbine's assigned CF grid cell.
 
         Deduplicates by cell so each unique cell's time series is fetched only
         once, then distributed to all turbines sharing that cell.
@@ -489,9 +497,9 @@ class NodeDictClimate:
             List of dicts with keys: turbine_id, profile
         """
         # Select year slice
-        da_year = da.sel(time=slice(f"{zarr_year}-01-01", f"{zarr_year}-12-31"))
+        da_year = da.sel(time=slice(f"{source_year}-01-01", f"{source_year}-12-31"))
         if da_year.time.size == 0:
-            raise ValueError(f"Year {zarr_year} not found in zarr dataset")
+            raise ValueError(f"Year {source_year} not found in dataset")
 
         # Deduplicate cells — convert flat KDTree indices to (row, col) directly
         # avoiding coordinate-space lookup (isel is faster than sel+nearest for exact grids)
@@ -501,25 +509,53 @@ class NodeDictClimate:
         unique_cols = unique_cells %  n_lons
         n_unique = len(unique_cells)
 
-        row_da = xr.DataArray(unique_rows, dims=("cell",), coords={"cell": np.arange(n_unique)})
-        col_da = xr.DataArray(unique_cols, dims=("cell",), coords={"cell": np.arange(n_unique)})
+        # Estimate year-slice size in GB to decide extraction strategy
+        n_elements = da_year.time.size * len(da_year["lat"]) * len(da_year["lon"])
+        slice_gb = n_elements * np.dtype("float32").itemsize / 1e9
 
-        # dims: (time, cell) — compute triggers dask; reads only turbine cells from zarr
-        da_cells = da_year.isel(lat=row_da, lon=col_da).compute()
-
-        # Strip Feb 29 (leap year) to get exactly 8760h
-        if da_cells.time.size == 8784:
-            time_idx = pd.DatetimeIndex(da_cells.time.values)
-            not_feb29 = ~((time_idx.month == 2) & (time_idx.day == 29))
-            da_cells = da_cells.isel(time=not_feb29)
-
-        if da_cells.time.size != 8760:
-            raise ValueError(
-                f"Unexpected profile length {da_cells.time.size} for year {zarr_year}"
+        if self.available_ram_gb > 0 and slice_gb <= self.available_ram_gb:
+            # Fast path: load the full year slice into RAM in one sequential read,
+            # then use numpy fancy indexing — avoids dask chunk-scatter overhead.
+            logging.info(
+                f"  Loading year {source_year} into RAM ({slice_gb:.1f} GB) ..."
             )
+            year_np = da_year.values  # shape: (time, lat, lon)
 
-        # Profiles matrix: (n_unique_cells, 8760)
-        profiles_matrix = da_cells.values.T  # transpose: (cell, time)
+            # Strip Feb 29 (leap year) to get exactly 8760h
+            if year_np.shape[0] == 8784:
+                time_idx = pd.DatetimeIndex(da_year.time.values)
+                not_feb29 = ~((time_idx.month == 2) & (time_idx.day == 29))
+                year_np = year_np[not_feb29]
+
+            if year_np.shape[0] != 8760:
+                raise ValueError(
+                    f"Unexpected profile length {year_np.shape[0]} for year {source_year}"
+                )
+
+            # Numpy fancy indexing: (n_unique, 8760)
+            profiles_matrix = year_np[:, unique_rows, unique_cols].T
+        else:
+            # Fallback: dask advanced indexing (slower on scattered chunks, safe on low RAM)
+            logging.info(
+                f"  Extracting year {source_year} via dask ({slice_gb:.1f} GB slice, "
+                f"available_ram_gb={self.available_ram_gb}) ..."
+            )
+            row_da = xr.DataArray(unique_rows, dims=("cell",), coords={"cell": np.arange(n_unique)})
+            col_da = xr.DataArray(unique_cols, dims=("cell",), coords={"cell": np.arange(n_unique)})
+            da_cells = da_year.isel(lat=row_da, lon=col_da).compute()
+
+            # Strip Feb 29 (leap year) to get exactly 8760h
+            if da_cells.time.size == 8784:
+                time_idx = pd.DatetimeIndex(da_cells.time.values)
+                not_feb29 = ~((time_idx.month == 2) & (time_idx.day == 29))
+                da_cells = da_cells.isel(time=not_feb29)
+
+            if da_cells.time.size != 8760:
+                raise ValueError(
+                    f"Unexpected profile length {da_cells.time.size} for year {source_year}"
+                )
+
+            profiles_matrix = da_cells.values.T  # (n_unique, 8760)
 
         # Build per-turbine records
         records = []
@@ -542,13 +578,13 @@ class NodeDictClimate:
             nan_cells = int(np.all(np.isnan(profiles_matrix), axis=1).sum())
             if nan_cells:
                 logging.warning(
-                    f"  year {zarr_year}: {nan_cells}/{n_unique} unique zarr cells are "
+                    f"  year {source_year}: {nan_cells}/{n_unique} unique zarr cells are "
                     f"ALL-NaN — zarr source data missing for those cells in this year"
                 )
             if nan_turbines:
                 node_ids = sorted(set(t["node_id"] for t in nan_turbines if t["node_id"] is not None))
                 logging.warning(
-                    f"  year {zarr_year}: {len(nan_turbines)} turbine(s) have ALL-NaN profiles "
+                    f"  year {source_year}: {len(nan_turbines)} turbine(s) have ALL-NaN profiles "
                     f"(will produce NaN output). Affected nodes: {node_ids}"
                 )
                 for t in nan_turbines:
@@ -557,7 +593,7 @@ class NodeDictClimate:
                         f"cell_flat_idx={t['cell_idx']}"
                     )
 
-        logging.info(f"Extracted {len(records)} turbine profiles for zarr year {zarr_year}")
+        logging.info(f"Extracted {len(records)} turbine profiles for zarr year {source_year}")
         return records
 
     # =========================================================================

@@ -20,6 +20,8 @@ scenarios = ["rcp85"]   # options: rcp26 | rcp85
 # Available CH turbines: "E-82/2300" | "E-92/2350" | "V90/2000" | "V112/3300"
 turbine_type = "E-92/2350"
 
-# Dask parallelism
-dask_num_workers        = 15
-dask_threads_per_worker = 16
+# Dask parallelism — tune to match available hardware.
+# Rule of thumb: num_workers × threads_per_worker ≈ physical core count.
+# This server: 2× Xeon Gold 6154 = 36 physical cores.
+dask_num_workers        = 4
+dask_threads_per_worker = 9
