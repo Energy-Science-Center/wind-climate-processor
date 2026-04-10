@@ -299,6 +299,32 @@ class NodeDictClimate:
             )
         logging.info(f"Years to process: {year_map}")
 
+        # Pre-load each unique source year into RAM once — reused across all GeoJSON files
+        year_np_cache: Dict[int, np.ndarray] = {}
+        for source_year in sorted(set(year_map.values())):
+            da_year = da.sel(time=slice(f"{source_year}-01-01", f"{source_year}-12-31"))
+            if da_year.time.size == 0:
+                raise ValueError(f"Year {source_year} not found in dataset")
+            n_elements = da_year.time.size * len(da_year["lat"]) * len(da_year["lon"])
+            slice_gb = n_elements * np.dtype("float32").itemsize / 1e9
+            if self.available_ram_gb > 0 and slice_gb <= self.available_ram_gb:
+                logging.info(f"Pre-loading year {source_year} into RAM ({slice_gb:.1f} GB) ...")
+                year_np = da_year.values  # shape: (time, lat, lon)
+            else:
+                logging.info(
+                    f"Pre-loading year {source_year} via dask ({slice_gb:.1f} GB, "
+                    f"available_ram_gb={self.available_ram_gb}) ..."
+                )
+                year_np = da_year.compute().values
+            if year_np.shape[0] == 8784:
+                time_idx = pd.DatetimeIndex(da_year.time.values)
+                not_feb29 = ~((time_idx.month == 2) & (time_idx.day == 29))
+                year_np = year_np[not_feb29]
+            if year_np.shape[0] != 8760:
+                raise ValueError(f"Unexpected profile length {year_np.shape[0]} for year {source_year}")
+            year_np_cache[source_year] = year_np
+            logging.info(f"Year {source_year} loaded.")
+
         for geojson_file in geojson_files:
             placement_name = geojson_file.stem.replace("turbine_placement_", "")
             logging.info("=" * 60)
@@ -320,7 +346,7 @@ class NodeDictClimate:
                 logging.info(f"  source year {source_year} → Nexus-E year {nexus_year}")
 
                 turbine_records = self._extract_year_profiles(
-                    da, source_year, cell_indices, flat_lats, flat_lons
+                    year_np_cache[source_year], source_year, cell_indices
                 )
 
                 node_cf_bin_dict = self._aggregate_by_node_cf_bin(turbine_records, cf_bins)
@@ -454,81 +480,30 @@ class NodeDictClimate:
 
     def _extract_year_profiles(
         self,
-        da: xr.DataArray,
+        year_np: np.ndarray,
         source_year: int,
         cell_indices: np.ndarray,
-        flat_lats: np.ndarray,
-        flat_lons: np.ndarray,
     ) -> List[Dict]:
         """
-        Extract 8760-hour CF profiles for each turbine's assigned CF grid cell.
+        Extract 8760-hour CF profiles for each turbine from a pre-loaded year array.
 
-        Deduplicates by cell so each unique cell's time series is fetched only
+        year_np: shape (8760, lat, lon), already loaded into RAM by _process_rcp.
+
+        Deduplicates by cell so each unique cell's time series is indexed only
         once, then distributed to all turbines sharing that cell.
 
         Returns:
             List of dicts with keys: turbine_id, profile
         """
-        # Select year slice
-        da_year = da.sel(time=slice(f"{source_year}-01-01", f"{source_year}-12-31"))
-        if da_year.time.size == 0:
-            raise ValueError(f"Year {source_year} not found in dataset")
-
-        # Deduplicate cells — convert flat KDTree indices to (row, col) directly
-        # avoiding coordinate-space lookup (isel is faster than sel+nearest for exact grids)
-        n_lons = len(da_year["lon"])
+        # Deduplicate cells — convert flat KDTree indices to (row, col)
+        n_lons = year_np.shape[2]
         unique_cells, inverse = np.unique(cell_indices, return_inverse=True)
         unique_rows = unique_cells // n_lons
         unique_cols = unique_cells %  n_lons
         n_unique = len(unique_cells)
 
-        # Estimate year-slice size in GB to decide extraction strategy
-        n_elements = da_year.time.size * len(da_year["lat"]) * len(da_year["lon"])
-        slice_gb = n_elements * np.dtype("float32").itemsize / 1e9
-
-        if self.available_ram_gb > 0 and slice_gb <= self.available_ram_gb:
-            # Fast path: load the full year slice into RAM in one sequential read,
-            # then use numpy fancy indexing — avoids dask chunk-scatter overhead.
-            logging.info(
-                f"  Loading year {source_year} into RAM ({slice_gb:.1f} GB) ..."
-            )
-            year_np = da_year.values  # shape: (time, lat, lon)
-
-            # Strip Feb 29 (leap year) to get exactly 8760h
-            if year_np.shape[0] == 8784:
-                time_idx = pd.DatetimeIndex(da_year.time.values)
-                not_feb29 = ~((time_idx.month == 2) & (time_idx.day == 29))
-                year_np = year_np[not_feb29]
-
-            if year_np.shape[0] != 8760:
-                raise ValueError(
-                    f"Unexpected profile length {year_np.shape[0]} for year {source_year}"
-                )
-
-            # Numpy fancy indexing: (n_unique, 8760)
-            profiles_matrix = year_np[:, unique_rows, unique_cols].T
-        else:
-            # Fallback: dask advanced indexing (slower on scattered chunks, safe on low RAM)
-            logging.info(
-                f"  Extracting year {source_year} via dask ({slice_gb:.1f} GB slice, "
-                f"available_ram_gb={self.available_ram_gb}) ..."
-            )
-            row_da = xr.DataArray(unique_rows, dims=("cell",), coords={"cell": np.arange(n_unique)})
-            col_da = xr.DataArray(unique_cols, dims=("cell",), coords={"cell": np.arange(n_unique)})
-            da_cells = da_year.isel(lat=row_da, lon=col_da).compute()
-
-            # Strip Feb 29 (leap year) to get exactly 8760h
-            if da_cells.time.size == 8784:
-                time_idx = pd.DatetimeIndex(da_cells.time.values)
-                not_feb29 = ~((time_idx.month == 2) & (time_idx.day == 29))
-                da_cells = da_cells.isel(time=not_feb29)
-
-            if da_cells.time.size != 8760:
-                raise ValueError(
-                    f"Unexpected profile length {da_cells.time.size} for year {source_year}"
-                )
-
-            profiles_matrix = da_cells.values.T  # (n_unique, 8760)
+        # Numpy fancy indexing: (n_unique, 8760)
+        profiles_matrix = year_np[:, unique_rows, unique_cols].T
 
         # Build per-turbine records
         records = []
