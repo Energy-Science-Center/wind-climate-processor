@@ -216,7 +216,7 @@ data/
 
 ## 5. Configuration
 
-All pipeline configuration lives in a **single file**: `modules_playlist/run_pipeline_new.toml`.
+All pipeline configuration lives in a **single file**: `modules_playlist/run_pipeline.toml`.
 
 | Section | Purpose |
 |---------|---------|
@@ -261,5 +261,6 @@ All pipeline configuration lives in a **single file**: `modules_playlist/run_pip
 
 | Contribution | Author |
 |---|---|
-| `wind_bias_correction.py`, `wind_turbine_placement.py`, `wind_node_nc.py`, `export_nexuse_files.py`, `run_pipeline.py` | Jara Spaete, ETH Zurich / Speed2Zero |
+|  `wind_turbine_placement.py`, `wind_node_nc.py`, `export_nexuse_files.py`, `run_pipeline.py` | Jara Spaete, ETH Zurich / Speed2Zero |
 | `wind_capacity_factors.py`, `wind_turbine_utils.py` | Yann Yasser Haddad (integrated into this pipeline) |
+| `wind_bias_correction.py`,  | Jasmine Garland, Colorado / Speed2Zero |
