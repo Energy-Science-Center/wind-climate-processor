@@ -915,6 +915,12 @@ def main(overrides: dict = None):
     processor = NodeDictClimate()
     if overrides:
         _deep_merge(processor.config, overrides)
+        # Re-apply performance settings: __init__ cached them before overrides were merged
+        perf = processor.config.get("performance", {})
+        processor.available_ram_gb = perf.get("available_ram_gb", processor.available_ram_gb)
+        dask_threads = perf.get("dask_threads", 0)
+        if dask_threads > 0:
+            dask.config.set(scheduler="threads", num_workers=dask_threads)
     _resolve_strgrid_paths(processor.config)
     processor.process()
 
