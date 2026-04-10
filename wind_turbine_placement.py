@@ -300,29 +300,6 @@ class WindTurbinePlacement:
             da = da.sel(lat=slice(lat_min, lat_max), lon=slice(lon_min, lon_max))
         return da
 
-    @staticmethod
-    def _apply_pixel_shift(da: xr.DataArray, dx_px: int, dy_px: int) -> xr.DataArray:
-        """
-        Shift a DataArray's x/y coordinates by *dx_px* / *dy_px* pixels.
-
-        Positive dx_px moves east; positive dy_px moves north.
-        The DataArray must already have x/y spatial dims (i.e. after rename
-        from lon/lat).
-        """
-        if dx_px == 0 and dy_px == 0:
-            return da
-        res = da.rio.resolution()   # (res_x, res_y); res_y is negative
-        dlon = dx_px * res[0]
-        dlat = dy_px * abs(res[1])
-        logging.info(
-            f"Pixel shift: {dx_px:+d}px lon, {dy_px:+d}px lat  "
-            f"→  Δlon={dlon:+.6f}°, Δlat={dlat:+.6f}°"
-        )
-        return da.assign_coords(
-            x=("x", da.x.values + dlon),
-            y=("y", da.y.values + dlat),
-        ).rio.write_crs("EPSG:4326").rio.write_transform()
-
     def _compute_climate_cf_mean_tif(self, rcp: str, out_tif_path: str) -> None:
         """
         Load climate capacity factor NC for *rcp* (zarr fallback), crop to Switzerland,
@@ -386,34 +363,14 @@ class WindTurbinePlacement:
         da_mean = da_mean.rio.write_crs("EPSG:4326")
         Path(out_tif_path).parent.mkdir(parents=True, exist_ok=True)
         da_mean.rio.to_raster(out_tif_path)
-        logging.info(f"  Saved (unshifted): {out_tif_path}")
+        logging.info(f"  Saved: {out_tif_path}")
 
-    def _apply_shift_to_tif(self, rcp: str, mean_tif_path: str, shifted_tif_path: str) -> None:
-        """Read the unshifted mean TIF, apply pixel shift, save as shifted TIF."""
-        _shift = self.config.get("pixel_shift", {}).get(rcp, {})
-        dx = _shift.get("dx", 0)
-        dy = _shift.get("dy", 0)
-        logging.info(f"Applying pixel shift (dx={dx:+d}, dy={dy:+d}) to {mean_tif_path}")
-        da = rxr.open_rasterio(mean_tif_path, masked=True).squeeze("band", drop=True)
-        if da.rio.crs is None:
-            da = da.rio.write_crs("EPSG:4326")
-        da_shifted = self._apply_pixel_shift(da, dx_px=dx, dy_px=dy)
-        da_shifted.rio.to_raster(shifted_tif_path)
-        logging.info(f"Saved (shifted): {shifted_tif_path}")
-
-    def _get_or_prepare_resampled_cf_tif(self, rcp: str, shifted_tif_path: str) -> str:
-        """
-        Resample the CF TIF to the resolution of the placement masks.
-
-        The resampled TIF is cached as climate_cf_mean_{rcp}_shifted_resampled.tif.
-        It is regenerated when only_reshift=True (because the shifted TIF was just
-        re-created) or when the file does not yet exist.
-        """
+    def _get_or_prepare_resampled_cf_tif(self, rcp: str, mean_tif_path: str) -> str:
+        """Resample the CF TIF to the resolution of the placement masks."""
         cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
-        resampled_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}_shifted_resampled.tif")
+        resampled_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}_resampled.tif")
 
-        only_reshift = self.config.get("processing", {}).get("only_reshift", False)
-        if os.path.exists(resampled_tif) and not only_reshift:
+        if os.path.exists(resampled_tif):
             logging.info(f"Using existing resampled CF TIF: {resampled_tif}")
             return resampled_tif
 
@@ -424,10 +381,10 @@ class WindTurbinePlacement:
         )
         if not ref_paths:
             logging.warning("No placement mask found for resolution reference — skipping resample")
-            return shifted_tif_path
+            return mean_tif_path
 
         ref_path = ref_paths[0]
-        logging.info(f"Resampling shifted CF TIF to placement mask resolution (ref: {ref_path.name})")
+        logging.info(f"Resampling CF TIF to placement mask resolution (ref: {ref_path.name})")
 
         ref_mask = rxr.open_rasterio(str(ref_path), masked=True).squeeze("band", drop=True)
         if ref_mask.rio.crs is None:
@@ -435,11 +392,11 @@ class WindTurbinePlacement:
         elif ref_mask.rio.crs.to_epsg() != 4326:
             ref_mask = ref_mask.rio.reproject("EPSG:4326")
 
-        da_shifted = rxr.open_rasterio(shifted_tif_path, masked=True).squeeze("band", drop=True)
-        if da_shifted.rio.crs is None:
-            da_shifted = da_shifted.rio.write_crs("EPSG:4326")
+        da = rxr.open_rasterio(mean_tif_path, masked=True).squeeze("band", drop=True)
+        if da.rio.crs is None:
+            da = da.rio.write_crs("EPSG:4326")
 
-        da_resampled = da_shifted.rio.reproject_match(ref_mask, resampling=Resampling.bilinear)
+        da_resampled = da.rio.reproject_match(ref_mask, resampling=Resampling.nearest)
         da_resampled.rio.to_raster(resampled_tif)
         logging.info(
             f"Saved resampled CF TIF: {resampled_tif}  "
@@ -448,37 +405,15 @@ class WindTurbinePlacement:
         return resampled_tif
 
     def _get_or_prepare_climate_cf_tif(self, rcp: str) -> str:
-        """
-        Return path to the per-RCP mean CF TIF to use for turbine placement.
-
-        Two-stage cache:
-          1. climate_cf_mean_{rcp}.tif         — raw temporal mean (slow to compute)
-          2. climate_cf_mean_{rcp}_shifted.tif — pixel-shifted copy (fast)
-
-        When both cf_pixel_shift_dx and cf_pixel_shift_dy are 0 the unshifted
-        mean TIF is returned directly and no shifted copy is created.
-        """
+        """Return path to the per-RCP mean CF TIF, computing it if needed."""
         cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
         mean_tif    = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}.tif")
-        shifted_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}_shifted.tif")
 
         if not os.path.exists(mean_tif):
             logging.info(f"Mean TIF not found for {rcp} — computing from capacity factor NC...")
             self._compute_climate_cf_mean_tif(rcp, mean_tif)
 
-        _shift = self.config.get("pixel_shift", {}).get(rcp, {})
-        dx = _shift.get("dx", 0)
-        dy = _shift.get("dy", 0)
-        if dx == 0 and dy == 0:
-            logging.info(f"No pixel shift configured — using unshifted CF TIF: {mean_tif}")
-            return mean_tif
-
-        if not os.path.exists(shifted_tif):
-            self._apply_shift_to_tif(rcp, mean_tif, shifted_tif)
-        else:
-            logging.info(f"Using existing shifted CF TIF: {shifted_tif}")
-
-        return shifted_tif
+        return mean_tif
 
     # =========================================================================
     # Data loading
@@ -748,29 +683,7 @@ def main(overrides: dict = None):
     if overrides:
         _deep_merge(processor.config, overrides)
     _resolve_strgrid_paths(processor.config)
-    only_reshift = processor.config.get("processing", {}).get("only_reshift", False)
-
-    if only_reshift:
-        logging.info("only_reshift=true — re-applying pixel shift only")
-        rcp_scenarios = processor.config.get("processing", {}).get("scenarios", ["rcp26"])
-
-        _shift = processor.config.get("pixel_shift", {}).get(rcp, {})
-        dx = _shift.get("dx", 0)
-        dy = _shift.get("dy", 0)
-        if dx == 0 and dy == 0:
-            logging.info("No pixel shift configured (dx=0, dy=0) — reshift skipped.")
-        else:
-            cf_mean_dir = processor.config["paths"]["climate_cf_mean_tif_dir"]
-            for rcp in rcp_scenarios:
-                mean_tif    = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}.tif")
-                shifted_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}_shifted.tif")
-                if not os.path.exists(mean_tif):
-                    logging.error(f"Mean TIF not found for {rcp}: {mean_tif} — run with only_reshift=false first")
-                    continue
-                processor._apply_shift_to_tif(rcp, mean_tif, shifted_tif)
-        logging.info("Reshift complete.")
-    else:
-        processor.process()
+    processor.process()
 
 
 if __name__ == "__main__":

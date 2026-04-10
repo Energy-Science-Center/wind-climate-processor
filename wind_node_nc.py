@@ -339,7 +339,7 @@ class NodeDictClimate:
     # =========================================================================
 
     def _load_cf_aligned(self, rcp: str) -> xr.DataArray:
-        """Load capacity factor dataset for RCP (nc preferred, zarr fallback), crop to Switzerland, apply coordinate shift if configured."""
+        """Load capacity factor dataset for RCP (nc preferred, zarr fallback), crop to Switzerland."""
         paths = self.config["paths"]
         base_dir = paths["wind_capacity_factor_dir"]
         nc_path = os.path.join(base_dir, f"wind_power_{rcp}.nc")
@@ -363,13 +363,6 @@ class NodeDictClimate:
             da = da.sel(lat=slice(lat_min, lat_max), lon=slice(lon_min, lon_max))
         logging.info(f"Shape after CH crop: {da.shape}")
 
-        # Pixel shift — must match the shift used in wind_turbine_placement for this RCP
-        _shift = self.config.get("pixel_shift", {}).get(rcp, {})
-        dx = _shift.get("dx", 0)
-        dy = _shift.get("dy", 0)
-        if dx != 0 or dy != 0:
-            da = self._apply_pixel_shift(da, dx_px=dx, dy_px=dy)
-
         return da
 
     def _get_windtopo_bounds(self) -> Tuple[float, float, float, float]:
@@ -384,25 +377,6 @@ class NodeDictClimate:
         buf = 0.1
         return (bottom - buf, top + buf, left - buf, right + buf)
 
-    @staticmethod
-    def _apply_pixel_shift(da: xr.DataArray, dx_px: int, dy_px: int) -> xr.DataArray:
-        """
-        Shift zarr lat/lon coordinates by *dx_px* / *dy_px* pixels.
-        Must match the shift applied in wind_turbine_placement.py so that the
-        KDTree lookup finds the same cells the turbines were placed on.
-        """
-        res_lon = float(da["lon"].values[1] - da["lon"].values[0])
-        res_lat = float(da["lat"].values[1] - da["lat"].values[0])
-        dlon = dx_px * res_lon
-        dlat = dy_px * abs(res_lat)
-        logging.info(
-            f"Pixel shift: {dx_px:+d}px lon, {dy_px:+d}px lat  "
-            f"→  Δlon={dlon:+.6f}°, Δlat={dlat:+.6f}°"
-        )
-        return da.assign_coords(
-            lon=("lon", da["lon"].values + dlon),
-            lat=("lat", da["lat"].values + dlat),
-        )
 
     def _load_turbine_placements(self, geojson_path: str) -> None:
         """Load placement GeoJSON, ensure EPSG:4326, assign node_id via Voronoi if missing."""
