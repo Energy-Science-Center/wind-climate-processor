@@ -342,10 +342,10 @@ class WindTurbinePlacement:
         # 2. Open lazily
         if os.path.exists(nc_path):
             logging.info(f"  nc:   {nc_path}")
-            ds = xr.open_dataset(nc_path, chunks="auto")
+            ds = xr.open_dataset(nc_path, chunks={})
         else:
             logging.info(f"  zarr: {zarr_path}")
-            ds = xr.open_zarr(zarr_path, chunks="auto")
+            ds = xr.open_zarr(zarr_path, chunks={})
         var_name = list(ds.data_vars)[0]
         da = ds[var_name]
         logging.info(f"  Dataset shape: {da.shape}")
@@ -360,9 +360,24 @@ class WindTurbinePlacement:
             da = da.sel(time=da["time"].dt.year == single_year)
             logging.info(f"  single_year={single_year}: {len(da['time'])} time steps")
 
-        # 5. Temporal mean over all years
-        logging.info("  Computing temporal mean (this may take several minutes)...")
-        da_mean = da.mean("time").compute()
+        # 5. Temporal mean over all years — computed in time-chunks to show progress
+        n_time = da.sizes["time"]
+        chunk_size = self.config.get("processing", {}).get("temporal_mean_chunk_size", 500)
+        n_chunks = (n_time + chunk_size - 1) // chunk_size
+        logging.info(
+            f"  Computing temporal mean over {n_time} time steps "
+            f"in {n_chunks} chunks of {chunk_size}..."
+        )
+        chunk_sums = []
+        chunk_counts = []
+        for i in range(n_chunks):
+            t0 = i * chunk_size
+            t1 = min(t0 + chunk_size, n_time)
+            logging.info(f"  Chunk {i + 1}/{n_chunks}: time steps {t0}–{t1 - 1}")
+            chunk = da.isel(time=slice(t0, t1)).mean("time").compute()
+            chunk_sums.append(chunk * (t1 - t0))
+            chunk_counts.append(t1 - t0)
+        da_mean = sum(chunk_sums) / sum(chunk_counts)
         logging.info("  Done.")
 
         # 6. Save unshifted GeoTIFF
