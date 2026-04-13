@@ -205,12 +205,20 @@ class NodeDictClimate:
     def process(self) -> None:
         """Run the complete pipeline for all configured RCP scenarios."""
         rcp_scenarios = self.config.get("processing", {}).get("scenarios", ["rcp26"])
+        combined_rcp_cf = self.config.get("processing", {}).get("combined_rcp_cf", False)
 
         for rcp in rcp_scenarios:
             logging.info("=" * 70)
             logging.info(f"Processing RCP: {rcp}")
             logging.info("=" * 70)
             self._process_rcp(rcp)
+
+        if combined_rcp_cf:
+            for rcp in rcp_scenarios:
+                logging.info("=" * 70)
+                logging.info(f"Processing combined placement — {rcp} profiles")
+                logging.info("=" * 70)
+                self._process_rcp_combined_placement(rcp)
 
         self._create_summary_all_datasets()
 
@@ -359,6 +367,119 @@ class NodeDictClimate:
             self._save_validation_report(base_name, mean_cf, cf_bins, year_results)
 
             logging.info(f"Completed: {placement_name}")
+
+    def _process_rcp_combined_placement(self, rcp: str) -> None:
+        """
+        Process the 'combined' placement GeoJSONs (turbines placed on the averaged
+        CF TIF) using the per-RCP capacity factor time series.
+
+        Identical to _process_rcp except:
+        - GeoJSONs are read from folder_placement/combined/
+        - Output base_name carries a 'combined' prefix: combined_{mask}_{rcp}
+        """
+        # CF dataset — same as normal per-RCP run
+        da = self._load_cf_aligned(rcp)
+
+        # Mean CF TIF — use the per-RCP one for CF-bin assignment
+        cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
+        mean_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}.tif")
+        logging.info(f"Loading mean CF TIF for bin assignment: {mean_tif}")
+        da_mean_tif = rxr.open_rasterio(mean_tif, masked=True).squeeze("band", drop=True)
+        da_mean = da_mean_tif.rename({"x": "lon", "y": "lat"})
+
+        cf_lats = da_mean["lat"].values
+        cf_lons = da_mean["lon"].values
+        lon_grid, lat_grid = np.meshgrid(cf_lons, cf_lats)
+        flat_lats = lat_grid.ravel()
+        flat_lons = lon_grid.ravel()
+        da_mean_flat = da_mean.values.ravel()
+        kdtree = KDTree(np.column_stack([flat_lats, flat_lons]))
+        logging.info(f"KDTree built from {len(flat_lats)} CF grid cells")
+
+        # GeoJSONs from the combined placement folder
+        folder_placement = Path(self.config["paths"]["folder_placement"]) / "combined"
+        if not folder_placement.exists():
+            logging.warning(f"Combined placement folder not found: {folder_placement}")
+            return
+        geojson_files = sorted(folder_placement.glob("*.geojson"))
+        if not geojson_files:
+            logging.warning(f"No GeoJSON files found in {folder_placement}")
+            return
+
+        allowed_masks = self.config.get("processing", {}).get("placement_masks")
+        if allowed_masks:
+            geojson_files = [
+                f for f in geojson_files
+                if f.stem.replace("turbine_placement_", "") in allowed_masks
+            ]
+            logging.info(f"placement_masks filter: {len(geojson_files)} file(s) selected")
+
+        # year_map — same as the normal per-RCP run
+        year_map_raw = self.config.get("year_map", {}).get(rcp, {})
+        if not year_map_raw:
+            raise ValueError(f"No year_map defined for {rcp} in config")
+        year_map = {int(k): v for k, v in year_map_raw.items()}
+
+        src_override = self.config.get("year_source_override", {}).get(rcp, {})
+        for nexus_yr_str, zarr_yr_override in src_override.items():
+            nexus_yr = int(nexus_yr_str)
+            if nexus_yr in year_map:
+                year_map[nexus_yr] = zarr_yr_override
+
+        available_years = set(da["time"].dt.year.values)
+        year_map = {ny: zy for ny, zy in year_map.items() if zy in available_years}
+
+        # Pre-load source years into RAM
+        year_np_cache: Dict[int, np.ndarray] = {}
+        for source_year in sorted(set(year_map.values())):
+            da_year = da.sel(time=slice(f"{source_year}-01-01", f"{source_year}-12-31"))
+            if da_year.time.size == 0:
+                raise ValueError(f"Year {source_year} not found in dataset")
+            n_elements = da_year.time.size * len(da_year["lat"]) * len(da_year["lon"])
+            slice_gb = n_elements * np.dtype("float32").itemsize / 1e9
+            if self.available_ram_gb > 0 and slice_gb <= self.available_ram_gb:
+                logging.info(f"Pre-loading year {source_year} into RAM ({slice_gb:.1f} GB) ...")
+                year_np = da_year.values
+            else:
+                logging.info(f"Pre-loading year {source_year} via dask ({slice_gb:.1f} GB) ...")
+                year_np = da_year.compute().values
+            if year_np.shape[0] == 8784:
+                time_idx = pd.DatetimeIndex(da_year.time.values)
+                not_feb29 = ~((time_idx.month == 2) & (time_idx.day == 29))
+                year_np = year_np[not_feb29]
+            if year_np.shape[0] != 8760:
+                raise ValueError(f"Unexpected profile length {year_np.shape[0]} for year {source_year}")
+            year_np_cache[source_year] = year_np
+            logging.info(f"Year {source_year} loaded.")
+
+        for geojson_file in geojson_files:
+            mask_name = geojson_file.stem.replace("turbine_placement_", "")
+            logging.info("=" * 60)
+            logging.info(f"Combined placement / {rcp}: {mask_name}")
+
+            self._load_turbine_placements(str(geojson_file))
+
+            cell_indices, mean_cf = self._assign_cf_cells(
+                kdtree, flat_lats, flat_lons, da_mean_flat
+            )
+            cf_bins = self._assign_cf_bins(mean_cf)
+
+            year_results: Dict[int, Dict] = {}
+            for nexus_year, source_year in year_map.items():
+                logging.info(f"  source year {source_year} → Nexus-E year {nexus_year}")
+                turbine_records = self._extract_year_profiles(
+                    year_np_cache[source_year], source_year, cell_indices
+                )
+                node_cf_bin_dict = self._aggregate_by_node_cf_bin(turbine_records, cf_bins)
+                year_results[nexus_year] = node_cf_bin_dict
+
+            # 'combined' prefix in base_name distinguishes from separate-placement NCs
+            base_name = f"combined_{mask_name}_{rcp}"
+            self._save_node_dict_netcdf_multi_year(year_results, base_name)
+            self._save_nexus_csv(year_results, base_name)
+            self._save_validation_report(base_name, mean_cf, cf_bins, year_results)
+
+            logging.info(f"Completed combined placement: {mask_name} / {rcp}")
 
     # =========================================================================
     # Data loading

@@ -12,7 +12,7 @@ export_nexuse_files    = true   # Stage 5: Nexus-E export      → profiles.csv 
 # Processing parameters (shared across all steps)
 # =============================================================================
 [processing]
-scenarios    = ["rcp26"]           # RCP scenarios to run: rcp26 | rcp85
+scenarios    = ["rcp26","rcp85"]           # RCP scenarios to run: rcp26 | rcp85
 target_years = [2030, 2042, 2048]  # years to bias-correct (Stage 1 only)
 ref_year     = 2016                # climate model reference year for QDM (Stage 1)
 turbine_type = "E-92/2350"         # power curve: E-82/2300 | E-92/2350 | V90/2000 | V112/3300
@@ -20,8 +20,10 @@ strgrid      = "strgrid2017"       # node grid: strgrid2017 | strgrid2040
 
 # Turbine placement mask filter (Stages 3–5)
 placement_masks = ["CH3Div_pa_current_adjusted__Wind_Szenario3", "CH3Div_pa_current_adjusted__WindStrict_Szenario3", "CH3Div_pa_target_adjusted__Wind_Szenario3", "CH3Div_pa_target_adjusted__WindStrict_Szenario3"] 
-single_mask     = false            # true = only first mask (for testing)
+# placement_masks = ["CH3Div_pa_target_adjusted__WindStrict_Szenario3"] 
 
+single_mask     = false            # true = only first mask (for testing)
+combined_rcp_cf = true
 # =============================================================================
 # All data paths
 # =============================================================================

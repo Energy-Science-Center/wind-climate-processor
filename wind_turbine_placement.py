@@ -175,6 +175,7 @@ class WindTurbinePlacement:
     def process(self) -> None:
         """Run the complete pipeline for all configured RCP scenarios."""
         rcp_scenarios = self.config.get("processing", {}).get("scenarios", ["rcp26"])
+        combined_rcp_cf = self.config.get("processing", {}).get("combined_rcp_cf", False)
 
         self._load_municipalities()
         self._load_voronoi()
@@ -196,9 +197,53 @@ class WindTurbinePlacement:
             self._process_all_masks(rcp)
             self._save_combined_validation(rcp)
 
+        if combined_rcp_cf:
+            logging.info("=" * 70)
+            logging.info("Processing combined RCP placement (mean of all RCP CF TIFs)")
+            logging.info("=" * 70)
+            self._process_combined_placement(rcp_scenarios)
+
         logging.info("=" * 70)
         logging.info("All RCP scenarios complete!")
         logging.info("=" * 70)
+
+    def _process_combined_placement(self, rcp_scenarios: List[str]) -> None:
+        """
+        Average the resampled CF TIFs across all RCP scenarios, run turbine
+        placement on the result, and save outputs under the 'combined' label.
+        """
+        cf_mean_dir = Path(self.config["paths"]["climate_cf_mean_tif_dir"])
+        combined_tif = cf_mean_dir / "climate_cf_mean_combined_resampled.tif"
+
+        if not combined_tif.exists():
+            logging.info("Building combined (averaged) CF TIF ...")
+            arrays = []
+            for rcp in rcp_scenarios:
+                # Guarantee each per-RCP resampled TIF exists
+                raw = self._get_or_prepare_climate_cf_tif(rcp)
+                resampled = self._get_or_prepare_resampled_cf_tif(rcp, raw)
+                da = rxr.open_rasterio(resampled, masked=True).squeeze("band", drop=True)
+                arrays.append(da)
+
+            if len(arrays) == 1:
+                da_combined = arrays[0]
+            else:
+                import xarray as xr
+                da_combined = xr.concat(arrays, dim="rcp").mean(dim="rcp")
+                da_combined = da_combined.rio.write_crs(arrays[0].rio.crs)
+
+            cf_mean_dir.mkdir(parents=True, exist_ok=True)
+            da_combined.rio.to_raster(str(combined_tif))
+            logging.info(f"Saved combined CF TIF: {combined_tif}")
+        else:
+            logging.info(f"Using existing combined CF TIF: {combined_tif}")
+
+        self.all_gdfs = []
+        self.all_summaries = []
+        self._create_output_directories("combined")
+        self.wind_raster = self._load_wind_raster(str(combined_tif))
+        self._process_all_masks("combined")
+        self._save_combined_validation("combined")
 
     # =========================================================================
     # Setup
