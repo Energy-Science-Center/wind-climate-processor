@@ -29,6 +29,12 @@ REF_HEIGTH_150 = 150  # m
 TARGET_HEIGHT_10 = 10  # m
 
 
+def _drop_feb29(da: xr.DataArray) -> xr.DataArray:
+    """Remove Feb 29 from a DataArray so all years are 365-day (8760-hour)."""
+    mask = ~((da.time.dt.month == 2) & (da.time.dt.day == 29))
+    return da.sel(time=mask)
+
+
 def _deep_merge(base: dict, overrides: dict) -> dict:
     for k, v in overrides.items():
         if isinstance(v, dict) and isinstance(base.get(k), dict):
@@ -443,6 +449,52 @@ def validate_data_alignment(obs, simh, simp):
     return True
 
 
+def apply_delta_mapping(obs, simh, simp, variable_name):
+    """
+    Apply delta mapping (DM) to a single variable.
+
+    Scales the observed distribution by the ratio of the simulated projected
+    mean to the simulated historical mean (multiplicative delta):
+        corrected(t) = obs(t) * (mean(simp) / mean(simh))
+
+    Parameters:
+    -----------
+    obs : xarray.DataArray
+        Observed/reference data (typical years)
+    simh : xarray.DataArray
+        Simulated historical data (control period)
+    simp : xarray.DataArray
+        Simulated data to be adjusted (projection period)
+    variable_name : str
+        Name of the variable being processed
+
+    Returns:
+    --------
+    xarray.DataArray
+        Bias-corrected data
+    """
+    try:
+        dm_adjusted = adjust(
+            method="delta_method",
+            obs=obs,
+            simh=simh,
+            simp=simp,
+            kind="*"  # Multiplicative: corrected = obs * (mean(simp) / mean(simh))
+        )
+
+        if hasattr(dm_adjusted, 'shape'):
+            return dm_adjusted
+        elif hasattr(dm_adjusted, 'data_vars'):
+            var_name = list(dm_adjusted.data_vars.keys())[0]
+            return dm_adjusted[var_name]
+        else:
+            return None
+
+    except Exception as e:
+        print(f"Error in delta mapping for {variable_name}: {str(e)}")
+        return None
+
+
 def apply_delta_quantile_mapping(obs, simh, simp, variable_name, n_quantiles=100):
     """
     Apply delta quantile mapping to a single variable.
@@ -492,9 +544,97 @@ def apply_delta_quantile_mapping(obs, simh, simp, variable_name, n_quantiles=100
         return None
 
 
+def apply_signal_preserving_qdm(obs, simp, n_quantiles=100):
+    """
+    Map obs values to simp's quantile distribution, pixel by pixel, then
+    rescale so the output mean exactly equals the climate model projected mean.
+
+    Step 1 — quantile mapping (obs → simp distribution):
+        corrected_raw(t) = F_simp⁻¹( F_obs( obs(t) ) )
+
+    Step 2 — exact mean preservation:
+        corrected(t) = corrected_raw(t) × ( mean(simp) / mean(corrected_raw) )
+
+    No simh used, so the correction is independent of single-year sampling
+    noise in the reference year. RCP85 and RCP26 only diverge where their
+    projected means actually differ.
+
+    Parameters
+    ----------
+    obs  : xr.DataArray  shape (time_obs, pixel)  — observed reference
+    simp : xr.DataArray  shape (time_simp, pixel) — climate model projection
+    n_quantiles : int    — number of quantile levels for interpolation
+
+    Returns
+    -------
+    xr.DataArray  shape (time_obs, pixel), same coords as obs
+    """
+    levels = np.linspace(0, 1, n_quantiles)
+    obs_vals  = obs.values.astype(np.float64)   # (n_time_obs,  n_pixels)
+    simp_vals = simp.values.astype(np.float64)  # (n_time_simp, n_pixels)
+    n_pixels  = obs_vals.shape[1]
+
+    out = np.empty_like(obs_vals)
+    for j in range(n_pixels):
+        q_obs  = np.quantile(obs_vals[:, j],  levels)
+        q_simp = np.quantile(simp_vals[:, j], levels)
+
+        # Step 1: rank each obs value in the obs distribution, map to simp quantiles
+        ranks = np.interp(obs_vals[:, j], q_obs, levels)
+        raw   = np.interp(ranks, levels, q_simp)
+
+        # Step 2: exact mean preservation — rescale so mean(output) = mean(simp)
+        simp_mean = np.mean(simp_vals[:, j])
+        raw_mean  = np.mean(raw)
+        out[:, j] = raw * (simp_mean / raw_mean) if raw_mean != 0 else raw
+
+    return xr.DataArray(out.astype(np.float32), coords=obs.coords, dims=obs.dims)
+
+
+def apply_coarse_cell_group_scaling(obs_valid, simp_valid, nn_idx):
+    """
+    Scale observed fine-resolution pixels in groups, one group per coarse cell.
+
+    For each coarse 11km cell, all fine 265m pixels belonging to it are scaled
+    by a single factor so their aggregate (spatial+temporal) mean matches the
+    climate model's projected mean for that cell.  Relative spatial differences
+    within a cell are preserved; the overall level is set by the climate model,
+    making the result insensitive to whether the single observed year was
+    atypically calm or windy.
+
+    Parameters
+    ----------
+    obs_valid  : xr.DataArray (time, pixel)  — observed reference (1 year, fine grid)
+    simp_valid : xr.DataArray (time, pixel)  — climate model projection remapped to
+                 fine pixels (pixels sharing a coarse cell have identical values)
+    nn_idx     : np.ndarray (pixel,)         — flat coarse-grid index for each pixel
+
+    Returns
+    -------
+    xr.DataArray  same shape as obs_valid
+    """
+    obs_np  = obs_valid.values.astype(np.float64)   # (n_time, n_valid)
+    simp_np = simp_valid.values.astype(np.float64)  # (n_time, n_valid)
+    out     = obs_np.copy()
+
+    for cell_idx in np.unique(nn_idx):
+        group_pixels = np.where(nn_idx == cell_idx)[0]
+        obs_group_mean = obs_np[:, group_pixels].mean()
+        # All pixels in the group share the same simp time series (same nearest coarse cell)
+        simp_mean = simp_np[:, group_pixels[0]].mean()
+        if obs_group_mean > 0:
+            out[:, group_pixels] = obs_np[:, group_pixels] * (simp_mean / obs_group_mean)
+
+    return xr.DataArray(out.astype(np.float32), coords=obs_valid.coords, dims=obs_valid.dims)
+
+
 def main(overrides: dict = None):
     """
-    Bias-correct climate wind speeds against historical observations (QDM).
+    Bias-correct climate wind speeds against historical observations.
+    Method is controlled by [processing] downscaling_method in the TOML:
+      "delta_method"              — Delta Mapping (simpler, uses simh)
+      "quantile_delta_mapping"    — Quantile Delta Mapping (uses simh)
+      "signal_preserving_qdm"     — Obs→simp quantile mapping, no simh, mean-preserving
     Configured via modules_playlist/climate_wind_downscaling.toml; pipeline
     overrides are merged on top.
     """
@@ -507,7 +647,9 @@ def main(overrides: dict = None):
     # Accept either pipeline-style 'scenarios' list or standalone 'rcp' string
     scenarios = proc.get("scenarios") or [proc.get("rcp", "rcp85")]
     ref_year = proc.get("ref_year", 2016)
-    target_years = proc.get("target_years", [2030])
+    target_years_default = proc.get("target_years", [2030])
+    year_map = config.get("year_map", {})  # {rcp: {nexus_year: source_year}} from pipeline TOML
+    downscaling_method = proc.get("downscaling_method", "delta_method")
 
     climate_3h_11km_dir = paths.get("climate_3h_11km_dir", "data/1_inputs/climate_wind/wind_speed_3h_11km")
     wind_historical_tif_dir = paths.get("wind_historical_tif_dir", "data/1_inputs/historical/historical/WindTopo_windspeed_100m_res5x")
@@ -519,7 +661,14 @@ def main(overrides: dict = None):
     os.makedirs(wind_downscaled_dir, exist_ok=True)
 
     for rcp in scenarios:
-        logging.info(f"Downscaling: scenario={rcp}, years={target_years}")
+        # Derive target years: prefer year_map[rcp] values (pipeline mode), else fall back to
+        # the flat target_years list (standalone mode).
+        if rcp in year_map:
+            target_years = sorted(set(year_map[rcp].values()))
+            logging.info(f"Downscaling: scenario={rcp}, years={target_years} (from year_map)")
+        else:
+            target_years = target_years_default
+            logging.info(f"Downscaling: scenario={rcp}, years={target_years}")
 
         nc_enc = {"zlib": True, "complevel": 5, "dtype": "float32", "_FillValue": -9999.0}
 
@@ -568,7 +717,8 @@ def main(overrides: dict = None):
 
         print("Loading datasets...")
         try:
-            wind_obs = xr.open_dataset(wind_historical_nc_path)
+            # chunks on the large obs file keeps it out of RAM until needed
+            wind_obs = xr.open_dataset(wind_historical_nc_path, chunks={"time": 500})
             wind_targets = xr.open_dataset(targets_path)
             wind_ref = xr.open_dataset(ref_path)
             print("All datasets loaded successfully")
@@ -601,86 +751,164 @@ def main(overrides: dict = None):
                 "Edge points will be extrapolated to nearest climate model cell."
             )
 
-        simh = wind_ref.interp(lat=wind_obs.lat, lon=wind_obs.lon, method="nearest")
+        # Step 1: load obs and compute valid mask first — before touching climate data
         wind_obs_renamed = wind_obs.rename({"historical_wind_speed": "wind100m"})
-        obs_da = wind_obs_renamed["wind100m"]
-        simh_da = simh["wind100m"]
+        obs_da = _drop_feb29(wind_obs_renamed["wind100m"].load())  # load once, reused every year
 
-        # Build valid mask: pixels where obs has at least one non-NaN time step
         valid_mask = obs_da.notnull().any(dim="time")
         n_valid = int(valid_mask.sum())
         n_total = valid_mask.size
         logging.info(f"Valid obs grid points: {n_valid}/{n_total} ({n_valid/n_total*100:.1f}%)")
 
-        # Determine indices of valid pixels in the flattened lat×lon grid
         n_lat, n_lon = len(obs_da.lat), len(obs_da.lon)
         valid_pixel_indices = np.where(valid_mask.values.ravel())[0]
         row_idx, col_idx = np.unravel_index(valid_pixel_indices, (n_lat, n_lon))
 
-        # Stack spatial dims and select only valid pixels so cmethods never sees all-NaN slices
+        # Step 2: build KDTree only for the valid obs pixels — skips the 93% with no data.
+        # The spatial mapping is time-invariant so we compute it once and reuse it.
+        logging.info("Building KDTree spatial remap (valid pixels only)...")
+        sim_lats_2d, sim_lons_2d = np.meshgrid(
+            wind_ref.lat.values, wind_ref.lon.values, indexing="ij"
+        )
+        sim_coords = np.column_stack([sim_lats_2d.ravel(), sim_lons_2d.ravel()])
+        tree = cKDTree(sim_coords)
+
+        obs_lats_2d, obs_lons_2d = np.meshgrid(
+            wind_obs.lat.values, wind_obs.lon.values, indexing="ij"
+        )
+        obs_coords_valid = np.column_stack([
+            obs_lats_2d.ravel()[valid_pixel_indices],
+            obs_lons_2d.ravel()[valid_pixel_indices],
+        ])
+        _, nn_idx = tree.query(obs_coords_valid, workers=-1)  # use all CPU cores
+        nn_row, nn_col = np.unravel_index(nn_idx, sim_lats_2d.shape)
+        logging.info(f"KDTree remap built for {n_valid} valid pixels.")
+
+        def _remap_to_valid(climate_da):
+            """Remap (time, lat_sim, lon_sim) → DataArray (time, pixel) for valid pixels only."""
+            raw = climate_da.values[:, nn_row, nn_col]  # (time, n_valid)
+            time_coord = climate_da.time.values
+            da = xr.DataArray(raw, coords={"time": time_coord, "pixel": np.arange(n_valid)},
+                              dims=["time", "pixel"])
+            return _drop_feb29(da)
+
+        simh_valid = _remap_to_valid(wind_ref["wind100m"])
         obs_valid = (obs_da.stack(pixel=("lat", "lon"))
                      .isel(pixel=valid_pixel_indices)
                      .reset_index("pixel"))
-        simh_valid = (simh_da.stack(pixel=("lat", "lon"))
-                      .isel(pixel=valid_pixel_indices)
-                      .reset_index("pixel"))
 
-        corrected_years = []
+        # Pre-compute obs temporal mean once — reused in diagnostics for every target year.
+        obs_mean_valid = obs_valid.mean(dim="time").values  # shape: (n_valid,)
+
+        # Step 3: process each year and write to its own file immediately.
+        # Each full spatial grid is ~37 GB; never hold more than one year in RAM.
+        nc_enc_out = {"wind100m": {"zlib": True, "complevel": 5, "dtype": "float32", "_FillValue": -9999.0}}
+        years_written = []
+
         for year in target_years:
             print(f"\nProcessing year {year}...")
-            simp = wind_targets.sel(time=wind_targets.time.dt.year == year)
-            simp = simp.interp(lat=wind_obs.lat, lon=wind_obs.lon, method="nearest")
-            simp_da = simp["wind100m"]
+            simp_raw = wind_targets.sel(time=wind_targets.time.dt.year == year)
+            simp_valid = _remap_to_valid(simp_raw["wind100m"])
 
-            simp_valid = (simp_da.stack(pixel=("lat", "lon"))
-                          .isel(pixel=valid_pixel_indices)
-                          .reset_index("pixel"))
-
-            print("\nApplying delta quantile mapping...")
-            wind_corrected_valid = apply_delta_quantile_mapping(
-                obs=obs_valid,
-                simh=simh_valid,
-                simp=simp_valid,
-                variable_name="wind100m"
-            )
+            print(f"Applying {downscaling_method}...")
+            if downscaling_method == "delta_method":
+                wind_corrected_valid = apply_delta_mapping(
+                    obs=obs_valid, simh=simh_valid, simp=simp_valid, variable_name="wind100m"
+                )
+            elif downscaling_method == "quantile_delta_mapping":
+                n_quantiles = proc.get("n_quantiles", 100)
+                wind_corrected_valid = apply_delta_quantile_mapping(
+                    obs=obs_valid, simh=simh_valid, simp=simp_valid,
+                    variable_name="wind100m", n_quantiles=n_quantiles
+                )
+            elif downscaling_method == "signal_preserving_qdm":
+                n_quantiles = proc.get("n_quantiles", 100)
+                wind_corrected_valid = apply_signal_preserving_qdm(
+                    obs=obs_valid, simp=simp_valid, n_quantiles=n_quantiles
+                )
+            elif downscaling_method == "coarse_cell_group_scaling":
+                wind_corrected_valid = apply_coarse_cell_group_scaling(
+                    obs_valid=obs_valid, simp_valid=simp_valid, nn_idx=nn_idx
+                )
+            else:
+                raise ValueError(f"Unknown downscaling_method: '{downscaling_method}'. "
+                                 "Use 'delta_method', 'quantile_delta_mapping', "
+                                 "'signal_preserving_qdm', or 'coarse_cell_group_scaling'.")
 
             if wind_corrected_valid is not None:
-                # Reconstruct full spatial grid; invalid pixels stay NaN
-                full_vals = np.full((len(simp_valid.time), n_lat, n_lon), np.nan, dtype=np.float32)
+                n_time = len(simp_valid.time)
+                full_vals = np.full((n_time, n_lat, n_lon), np.nan, dtype=np.float32)
                 full_vals[:, row_idx, col_idx] = wind_corrected_valid.values
 
                 wind_corrected = xr.DataArray(
                     full_vals,
-                    coords={"time": simp_da.time, "lat": obs_da.lat, "lon": obs_da.lon},
+                    coords={"time": simp_valid.time, "lat": obs_da.lat, "lon": obs_da.lon},
                     dims=["time", "lat", "lon"],
                     name="wind100m"
                 )
 
-                print("Bias correction successful!")
-                print(f"Corrected data shape: {wind_corrected.shape}")
-                valid_vals = wind_corrected.values[np.isfinite(wind_corrected.values)]
-                if len(valid_vals) > 0:
-                    print(f"Corrected data range: {valid_vals.min():.2f} to {valid_vals.max():.2f}")
+                valid_vals = full_vals[:, row_idx, col_idx]
+                print(f"Bias correction successful! shape={wind_corrected.shape}, "
+                      f"range={np.nanmin(valid_vals):.2f}–{np.nanmax(valid_vals):.2f}")
 
-                corrected_years.append(wind_corrected)
+                out_path = os.path.join(wind_downscaled_dir, f"wind_speed_100m_downscaled_{rcp}_{year}.nc")
+                wind_corrected.to_dataset(name="wind100m").to_netcdf(out_path, encoding=nc_enc_out)
+                years_written.append(year)
+                print(f"Saved: {out_path}")
+
+                # Save temporal means as a lightweight diagnostic (lat×lon only, no time dim).
+                # mean_simp == mean_corrected should hold for signal_preserving_qdm; divergence
+                # in other methods reveals the reference-year sampling artifact.
+                means_grid = np.full((3, n_lat, n_lon), np.nan, dtype=np.float32)
+                means_grid[0, row_idx, col_idx] = simp_valid.mean(dim="time").values
+                means_grid[1, row_idx, col_idx] = wind_corrected_valid.mean(dim="time").values
+                means_grid[2, row_idx, col_idx] = obs_mean_valid
+
+                spatial_coords = {"lat": obs_da.lat, "lon": obs_da.lon}
+                spatial_dims   = ["lat", "lon"]
+                ds_means = xr.Dataset({
+                    "mean_simp":      xr.DataArray(means_grid[0], coords=spatial_coords, dims=spatial_dims,
+                                                   attrs={"description": "temporal mean of climate model projection (simp)"}),
+                    "mean_corrected": xr.DataArray(means_grid[1], coords=spatial_coords, dims=spatial_dims,
+                                                   attrs={"description": "temporal mean of bias-corrected output"}),
+                    "mean_obs":       xr.DataArray(means_grid[2], coords=spatial_coords, dims=spatial_dims,
+                                                   attrs={"description": "temporal mean of historical observations"}),
+                })
+                means_path = os.path.join(wind_downscaled_dir, f"wind_means_diagnostic_{rcp}_{year}.nc")
+                ds_means.to_netcdf(means_path)
+                print(f"Saved means diagnostic: {means_path}")
+
+                # For coarse_cell_group_scaling: save the per-coarse-cell aggregate mean
+                # as a GeoTIFF at the climate model's 11km resolution.  Each cell value is
+                # the mean over all fine pixels assigned to that coarse cell — by construction
+                # this equals mean(simp) for that cell and can be used to verify alignment.
+                if downscaling_method == "coarse_cell_group_scaling":
+                    sim_shape = sim_lats_2d.shape  # (n_lat_sim, n_lon_sim)
+                    coarse_means_grid = np.full(sim_shape, np.nan, dtype=np.float32)
+                    for _cell_idx in np.unique(nn_idx):
+                        _group = np.where(nn_idx == _cell_idx)[0]
+                        _r, _c = np.unravel_index(_cell_idx, sim_shape)
+                        coarse_means_grid[_r, _c] = wind_corrected_valid.values[:, _group].mean()
+
+                    coarse_da = xr.DataArray(
+                        coarse_means_grid,
+                        dims=["y", "x"],
+                        coords={"y": wind_ref.lat.values, "x": wind_ref.lon.values},
+                        attrs={"description": f"Coarse-cell aggregate mean wind speed (100m), {rcp} {year}",
+                               "units": "m/s"}
+                    )
+                    coarse_da = coarse_da.rio.set_spatial_dims(x_dim="x", y_dim="y")
+                    coarse_da = coarse_da.rio.write_crs("EPSG:4326")
+                    tiff_path = os.path.join(wind_downscaled_dir, f"wind_coarse_cell_means_{rcp}_{year}.tif")
+                    coarse_da.rio.to_raster(tiff_path)
+                    print(f"Saved coarse-cell means GeoTIFF: {tiff_path}")
+
+                del full_vals, wind_corrected, means_grid, ds_means  # free ~37 GB before next year
             else:
                 print(f"Bias correction failed for year {year}")
 
-        if corrected_years:
-            wind_all_years = xr.concat(corrected_years, dim="time").to_dataset(name="wind100m")
-            out_path = os.path.join(wind_downscaled_dir, f"wind_speed_100m_downscaled_{rcp}.nc")
-            wind_all_years.to_netcdf(
-                out_path,
-                encoding={
-                    "wind100m": {
-                        "zlib": True,
-                        "complevel": 5,
-                        "dtype": "float32",
-                        "_FillValue": -9999.0
-                    }
-                }
-            )
-            print(f"Saved: {out_path}")
+        if years_written:
+            print(f"\nSaved {len(years_written)} year(s) for {rcp}: {years_written}")
         else:
             print(f"No years corrected successfully for {rcp} — nothing saved.")
 

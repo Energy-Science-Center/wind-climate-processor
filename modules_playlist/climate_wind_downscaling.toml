@@ -1,6 +1,6 @@
 [module]
 name        = "climate_wind_downscaling"
-description = "Bias-correct climate wind speed projections against high-res historical observations using Quantile Delta Mapping (QDM)"
+description = "Bias-correct climate wind speed projections against high-res historical observations"
 log_level   = "INFO"
 
 [paths]
@@ -33,7 +33,17 @@ ref_year = 2016
 # Future years to bias-correct
 target_years = [2030]
 
-# Number of quantiles for Quantile Delta Mapping
+# Downscaling method — change this one word to switch methods:
+#   "delta_method"              — Delta Mapping (simpler, uses simh reference year)
+#   "quantile_delta_mapping"    — Quantile Delta Mapping (uses simh reference year)
+#   "signal_preserving_qdm"     — Obs→simp quantile mapping, no simh dependency,
+#                                 mean(corrected) = mean(simp) exactly per pixel
+#   "coarse_cell_group_scaling" — Group all fine pixels per coarse cell; scale so
+#                                 their aggregate mean = climate model mean.
+#                                 Preserves within-cell spatial heterogeneity.
+downscaling_method = "coarse_cell_group_scaling"
+
+# Number of quantiles — used by quantile_delta_mapping and signal_preserving_qdm
 n_quantiles = 100
 
 
