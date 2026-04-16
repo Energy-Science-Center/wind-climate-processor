@@ -589,12 +589,17 @@ def main(overrides: dict = None) -> None:
     if not nc_files:
         raise ValueError(f"No node_dict_*.nc files found in: {node_nc_dir}")
     allowed_masks = config.get("processing", {}).get("placement_masks")
+    combined_rcp_cf = config.get("processing", {}).get("combined_rcp_cf", False)
     if allowed_masks:
         nc_files = [
             f for f in nc_files
-            if any(f.stem.startswith(f"node_dict_{m}_") for m in allowed_masks)
+            if any(
+                f.stem.startswith(f"node_dict_combined_{m}_") if combined_rcp_cf
+                else f.stem.startswith(f"node_dict_{m}_")
+                for m in allowed_masks
+            )
         ]
-        logging.info(f"placement_masks filter: {len(nc_files)} NC file(s) selected")
+        logging.info(f"placement_masks filter (combined={combined_rcp_cf}): {len(nc_files)} NC file(s) selected")
     else:
         logging.info(f"Found {len(nc_files)} NC files")
 

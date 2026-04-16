@@ -207,18 +207,18 @@ class NodeDictClimate:
         rcp_scenarios = self.config.get("processing", {}).get("scenarios", ["rcp26"])
         combined_rcp_cf = self.config.get("processing", {}).get("combined_rcp_cf", False)
 
-        for rcp in rcp_scenarios:
-            logging.info("=" * 70)
-            logging.info(f"Processing RCP: {rcp}")
-            logging.info("=" * 70)
-            self._process_rcp(rcp)
-
         if combined_rcp_cf:
             for rcp in rcp_scenarios:
                 logging.info("=" * 70)
-                logging.info(f"Processing combined placement — {rcp} profiles")
+                logging.info(f"combined_rcp_cf=true: combined placement — {rcp} profiles")
                 logging.info("=" * 70)
                 self._process_rcp_combined_placement(rcp)
+        else:
+            for rcp in rcp_scenarios:
+                logging.info("=" * 70)
+                logging.info(f"Processing RCP: {rcp}")
+                logging.info("=" * 70)
+                self._process_rcp(rcp)
 
         self._create_summary_all_datasets()
 
@@ -927,7 +927,11 @@ class NodeDictClimate:
         if allowed_masks:
             nc_files = [
                 f for f in nc_files
-                if any(f.stem.startswith(f"node_dict_{m}_") for m in allowed_masks)
+                if any(
+                    f.stem.startswith(f"node_dict_{m}_")           # rcp26/rcp85 placement
+                    or f.stem.startswith(f"node_dict_combined_{m}_")  # combined placement
+                    for m in allowed_masks
+                )
             ]
             logging.info(f"placement_masks filter: {len(nc_files)} NC file(s) selected for summary")
 
