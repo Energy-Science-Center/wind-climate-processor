@@ -12,3 +12,4 @@ climate_to_nexus.gqz
 data/
 modules/old/
 modules/test_files/
+logs/
