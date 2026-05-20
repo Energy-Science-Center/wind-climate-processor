@@ -385,7 +385,35 @@ Converts node-level NetCDF files into the two CSV files Nexus-E requires. `profi
 
 ---
 
-## 7. Important Notes
+## 7. Analysis & Plots (`run_analysis.py`)
+
+A separate entry point for exploratory analysis and QC visualisations, independent of the main pipeline. Configuration lives in `modules_playlist/run_analysis.toml`. Run from the repo root:
+
+```bash
+python run_analysis.py
+```
+
+All outputs are written to `data/4_plots/{analysis_name}/`. Toggle analyses in `[run]`:
+
+```toml
+[run]
+coarse_wind_annual_maps  = false   # TIFs: annual mean/min/max of raw 11 km climate wind per RCP/year
+historical_wind_maps     = false   # TIFs: WindTopo annual mean/min/max
+downscaled_wind_maps     = false   # TIFs: bias-corrected wind annual mean/min/max per RCP/year
+downscaling_bias_check   = false   # PNGs: ECDF, Q-Q, calibration check, CDF comparison
+cf_annual_maps           = false   # TIFs: annual mean CF at 265 m per RCP/year
+cf_boxplots              = false   # PNGs: CF distribution boxplots per RCP/year
+cf_spatial_comparison    = false   # SVG: rcp26 vs rcp85 mean CF side-by-side map
+cf_dashboard             = false   # Dash app: interactive CF explorer (blocks; localhost:8053)
+turbine_annual_cf        = false   # Excel: per-turbine annual CF and energy across all masks/RCPs
+turbine_annual_wind      = false   # Excel + PNGs: per-turbine wind speed timeseries and scatter
+```
+
+All paths are read from `run_pipeline.toml` — no path changes needed between pipeline runs and analysis runs.
+
+---
+
+## 8. Important Notes
 
 - **Wind speed must be at 100 m.** No height extrapolation is applied. Use `extrapolate_wind_speed()` from `wind.py` if your input is at a different height.
 - **Units:** wind speed in m/s; capacity factor output is 0–1 (normalised, not MW); `profiles.csv` values are in MWh (CF × installed capacity MW).
