@@ -29,7 +29,7 @@ pip install -r requirements.txt
 | Strategic grid | `strgrid_dir` | must follow `strgrid{year}/nodeCodes_strgrid{year}.xlsx` subfolder structure |
 | Nexus-E generator template | `gensTemplate` | any `.csv` (semicolon-delimited) |
 | Municipality shapefile | `municipalities_shp` | any `.shp` |
-| Wind cost data | `cost_data_dir` | any `.csv` |
+| Wind cost data | `[costs].data_dir` | any `.csv` |
 
 ---
 
@@ -97,7 +97,6 @@ strgrid_dir           = "/path/to/strgrid"
 placement_masks_dir   = "/path/to/EPSG_4326_combined_masks"
 gensTemplate          = "/path/to/gensTemplate.csv"
 municipalities_shp    = "/path/to/municipality_js.shp"
-cost_data_dir         = "/path/to/wind/cost_data"
 
 # --- inputs ---
 climate_3h_11km_dir     = "data/1_inputs/climate_wind/wind_speed_3h_11km"
@@ -152,6 +151,7 @@ Maps each Nexus-E target year to the actual calendar year in the capacity factor
 
 ```toml
 [costs]
+data_dir      = "/path/to/wind/cost_data"
 cost_scenario = "Reference"   # Low | Reference | High
 ```
 
