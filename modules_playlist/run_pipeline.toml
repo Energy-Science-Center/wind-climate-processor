@@ -26,6 +26,13 @@ placement_masks = ["CH3Div_pa_current_adjusted__Wind_Szenario3", "CH3Div_pa_curr
 
 single_mask     = false            # true = only first mask (for testing)
 combined_rcp_cf = true
+
+# --- Stage 0 ---
+windtopo_full_year = true          # false = first TIF only (~6 h), for a quick spatial check
+
+# --- Stage 1 ---
+downscaling_method = "quantile_delta_mapping"  # delta_method | quantile_delta_mapping | signal_preserving_qdm | coarse_cell_group_scaling
+n_quantiles        = 100           # quantiles for quantile_delta_mapping and signal_preserving_qdm
 # =============================================================================
 # All data paths
 # =============================================================================
