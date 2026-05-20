@@ -2,7 +2,9 @@
 # Pipeline run control
 # =============================================================================
 [run]
-downscale_wind         = false    # Stage 1: QDM bias correction → wind_speed_100m_downscaled_{rcp}.nc
+windtopo_nc            = false   # Stage 0: TIFs → WindTopo NC + mean TIF (run once before first use)
+downscale_wind         = false   # Stage 1: QDM bias correction → wind_speed_100m_downscaled_{rcp}.nc
+validate_downscaling   = false   # Stage 1.1 validation (optional): diagnostics → downscaling_validation/
 compute_wind_power     = true    # Stage 2: power curve lookup  → wind_power_{rcp}.nc
 wind_turbine_placement = false   # Stage 3: turbine placement   → turbine_placement_{mask}_{rcp}.geojson
 wind_node_nc           = false   # Stage 4: node aggregation    → node_dict_{mask}_{rcp}.nc
@@ -37,11 +39,13 @@ cost_data_dir         = "H:/repos/s2z_BIO2NexusE/modules/wind/cost_data"
 
 # --- inputs ---
 climate_3h_11km_dir     = "data/1_inputs/climate_wind/wind_speed_3h_11km"
-wind_historical_tif_dir = "data/1_inputs/climate_wind/historical_high_temporal_spatial_resolution_tif"
-wind_topo_mask          = "data/1_inputs/climate_wind/historical_high_temporal_spatial_resolution_tif/CH_OREES_mask_2016_1h_quarterPx_2016010100_2016010105_vel_resX5_wt_100.tif"
+wind_historical_tif_dir = "data/1_inputs/climate_wind/historical_1h_265m_tif"
+wind_topo_mask          = "data/1_inputs/climate_wind/historical_1h_265m_tif/CH_OREES_mask_2016_1h_quarterPx_2016010100_2016010105_vel_resX5_wt_100.tif"
 
 # --- intermediates ---
-wind_historical_nc_dir   = "data/1_inputs/climate_wind/historical_high_temporal_spatial_resolution"
+wind_historical_nc_dir   = "data/1_inputs/climate_wind/historical_1h_265m"
+wind_speed_1h_11km_dir       = "data/1_inputs/climate_wind/wind_speed_1h_11km"
+downscaling_validation_dir   = "data/2_intermediate_files/wind/downscaling_validation"
 wind_downscaled_dir      = "data/1_inputs/climate_wind/downscaled_data"
 wind_capacity_factor_dir = "data/1_inputs/climate_wind/capacity_factor_1h_250m"
 climate_cf_mean_tif_dir  = "data/2_intermediate_files/wind/climate_cf_mean"
