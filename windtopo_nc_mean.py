@@ -57,6 +57,15 @@ def load_config(config_path: Optional[str] = None) -> Dict:
 # Step 1 – TIF files → NC
 # =============================================================================
 
+def _deep_merge(base: dict, overrides: dict) -> dict:
+    for k, v in overrides.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            _deep_merge(base[k], v)
+        else:
+            base[k] = v
+    return base
+
+
 def _read_one_tif(tif_path: str) -> xr.DataArray:
     """
     Read a single 6-band WindTopo TIF, reproject to EPSG:4326, rename dims,
@@ -154,8 +163,10 @@ def nc_mean_to_tif(nc_path: str, out_tif: str) -> None:
 # Main
 # =============================================================================
 
-def main(config_path: Optional[str] = None) -> None:
+def main(overrides: dict = None, config_path: Optional[str] = None) -> None:
     cfg = load_config(config_path)
+    if overrides:
+        _deep_merge(cfg, overrides)
 
     log_level = cfg.get("module", {}).get("log_level", "INFO")
     logging.basicConfig(
@@ -170,6 +181,10 @@ def main(config_path: Optional[str] = None) -> None:
     tif_dir = root / paths["tif_dir"]
     out_nc  = root / (paths["output_nc_test"] if test_mode else paths["output_nc"])
     out_tif = root / (paths["output_mean_tif_test"] if test_mode else paths["output_mean_tif"])
+
+    if out_nc.exists():
+        logging.info(f"WindTopo NC already exists — skipping Stage 0: {out_nc}")
+        return
 
     tif_files = sorted(tif_dir.glob("*.tif"))
     if not tif_files:

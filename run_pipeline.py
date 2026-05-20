@@ -103,6 +103,7 @@ def run_step(name: str, fn, overrides: dict) -> bool:
 # Steps that depend on earlier steps completing successfully.
 # If a prerequisite failed, the dependent step is skipped automatically.
 _STEP_DEPS: dict = {
+    "downscale_wind":      "windtopo_nc",
     "compute_wind_power":  "downscale_wind",
     "wind_node_nc":        "wind_turbine_placement",
     "export_nexuse_files": "wind_node_nc",
@@ -110,7 +111,9 @@ _STEP_DEPS: dict = {
 
 
 if __name__ == "__main__":
+    import windtopo_nc_mean
     import wind_bias_correction
+    import validate_downscaling
     import wind_capacity_factors
     import wind_turbine_placement
     import wind_node_nc
@@ -124,9 +127,21 @@ if __name__ == "__main__":
 
     failed_steps = []
 
+    if run_flags.get("windtopo_nc", False):
+        if not run_step("windtopo_nc", windtopo_nc_mean.main, overrides):
+            failed_steps.append("windtopo_nc")
+
     if run_flags.get("downscale_wind", False):
-        if not run_step("downscale_wind", wind_bias_correction.main, overrides):
+        dep = _STEP_DEPS["downscale_wind"]
+        if dep in failed_steps:
+            log.error(f"Skipping downscale_wind — prerequisite '{dep}' failed")
             failed_steps.append("downscale_wind")
+        elif not run_step("downscale_wind", wind_bias_correction.main, overrides):
+            failed_steps.append("downscale_wind")
+
+    if run_flags.get("validate_downscaling", False):
+        if not run_step("validate_downscaling", validate_downscaling.main, overrides):
+            failed_steps.append("validate_downscaling")
 
     if run_flags.get("compute_wind_power", False):
         dep = _STEP_DEPS["compute_wind_power"]
