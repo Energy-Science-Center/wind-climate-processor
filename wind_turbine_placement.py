@@ -450,15 +450,42 @@ class WindTurbinePlacement:
         return resampled_tif
 
     def _get_or_prepare_climate_cf_tif(self, rcp: str) -> str:
-        """Return path to the per-RCP mean CF TIF, computing it if needed."""
+        """Return path to the per-RCP mean CF TIF, computing it if needed.
+
+        If ``paths.wind_atlas_cf_tif`` is set in config the wind atlas TIF is
+        reprojected to EPSG:4326 and used directly — the hourly NC/Zarr files
+        are not touched.
+        """
         cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
         mean_tif    = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}.tif")
 
         if not os.path.exists(mean_tif):
-            logging.info(f"Mean TIF not found for {rcp} — computing from capacity factor NC...")
-            self._compute_climate_cf_mean_tif(rcp, mean_tif)
+            wind_atlas_tif = self.config.get("paths", {}).get("wind_atlas_cf_tif")
+            if wind_atlas_tif:
+                logging.info(f"wind_atlas_cf_tif set — using: {wind_atlas_tif}")
+                self._prepare_wind_atlas_cf_tif(wind_atlas_tif, mean_tif)
+            else:
+                logging.info(f"Mean TIF not found for {rcp} — computing from capacity factor NC...")
+                self._compute_climate_cf_mean_tif(rcp, mean_tif)
 
         return mean_tif
+
+    def _prepare_wind_atlas_cf_tif(self, src_tif: str, out_tif: str) -> None:
+        """Reproject the wind atlas annual CF TIF to EPSG:4326 and save it.
+
+        Uses average resampling so the reprojection preserves area-weighted
+        mean capacity factors (important when going from a finer Swiss grid
+        to the coarser WGS-84 placement grid).
+        """
+        logging.info(f"  Reprojecting wind atlas TIF to EPSG:4326: {src_tif}")
+        da = rxr.open_rasterio(src_tif, masked=True).squeeze("band", drop=True)
+        if da.rio.crs is None:
+            raise ValueError(f"wind_atlas_cf_tif has no embedded CRS: {src_tif}")
+        if da.rio.crs.to_epsg() != 4326:
+            da = da.rio.reproject("EPSG:4326", resampling=Resampling.average)
+        Path(out_tif).parent.mkdir(parents=True, exist_ok=True)
+        da.rio.to_raster(out_tif)
+        logging.info(f"  Saved reprojected wind atlas TIF: {out_tif}")
 
     # =========================================================================
     # Data loading
@@ -723,8 +750,8 @@ class WindTurbinePlacement:
 # Entry points
 # =============================================================================
 
-def main(overrides: dict = None):
-    processor = WindTurbinePlacement()
+def main(config_path: Optional[str] = None, overrides: dict = None):
+    processor = WindTurbinePlacement(config_path)
     if overrides:
         _deep_merge(processor.config, overrides)
     _resolve_strgrid_paths(processor.config)
@@ -732,4 +759,6 @@ def main(overrides: dict = None):
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    cfg = sys.argv[1] if len(sys.argv) > 1 else None
+    main(config_path=cfg)
