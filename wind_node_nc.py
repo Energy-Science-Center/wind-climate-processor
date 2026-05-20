@@ -360,11 +360,10 @@ class NodeDictClimate:
                 node_cf_bin_dict = self._aggregate_by_node_cf_bin(turbine_records, cf_bins)
                 year_results[nexus_year] = node_cf_bin_dict  # keyed by nexus_year
 
-            # Save combined NC (all years in one file), Nexus-E CSV, and single validation
+            # Save combined NC (all years in one file) and Nexus-E CSV
             base_name = f"{placement_name}_{rcp}"
             self._save_node_dict_netcdf_multi_year(year_results, base_name)
             self._save_nexus_csv(year_results, base_name)
-            self._save_validation_report(base_name, mean_cf, cf_bins, year_results)
 
             logging.info(f"Completed: {placement_name}")
 
@@ -477,7 +476,6 @@ class NodeDictClimate:
             base_name = f"combined_{mask_name}_{rcp}"
             self._save_node_dict_netcdf_multi_year(year_results, base_name)
             self._save_nexus_csv(year_results, base_name)
-            self._save_validation_report(base_name, mean_cf, cf_bins, year_results)
 
             logging.info(f"Completed combined placement: {mask_name} / {rcp}")
 
@@ -975,7 +973,7 @@ class NodeDictClimate:
         os.makedirs(validation_dir, exist_ok=True)
         summary_path = os.path.join(
             validation_dir,
-            f"summary_all_datasets_{pd.Timestamp.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+            f"summary_all_datasets_{pd.Timestamp.now().strftime('%Y-%m-%d')}.xlsx",
         )
         df.to_excel(summary_path, index=False)
         logging.info(f"Saved summary: {summary_path}")

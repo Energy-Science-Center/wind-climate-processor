@@ -582,7 +582,6 @@ class WindTurbinePlacement:
                 self.all_gdfs.append(gdf_placed)
                 self.all_summaries.append(df_summary)
                 self._save_geojson(mask_name, rcp, gdf_placed)
-                self._save_validation(mask_name, rcp, df_summary)
 
     def _process_mask(
         self, mask_name: str, mask_path: str
