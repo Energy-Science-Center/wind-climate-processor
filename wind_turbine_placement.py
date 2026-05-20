@@ -170,6 +170,11 @@ class WindTurbinePlacement:
         self.windtopo_valid_mask: Optional[xr.DataArray] = None
         self.all_gdfs: List[gpd.GeoDataFrame] = []
         self.all_summaries: List[pd.DataFrame] = []
+        cf_bins_cfg = self.config.get("cf_bins", {})
+        self.cf_bin_edges = cf_bins_cfg.get("edges", [0, 0.15, 0.2, 0.25, 0.3, 1])
+        self.cf_bin_display_labels = cf_bins_cfg.get(
+            "display_labels", ["cf < 0.15", "0.15-0.2", "0.2-0.25", "0.25-0.3", "≥ 0.3"]
+        )
         logging.info("Initialized WindTurbinePlacement processor")
 
     def process(self) -> None:
@@ -738,11 +743,33 @@ class WindTurbinePlacement:
         if not self.all_summaries:
             return
         df = pd.concat(self.all_summaries, ignore_index=True)
+
+        # CF range column on the municipality-level cf_mean
+        df["cf_range"] = pd.cut(
+            df["cf_mean"],
+            bins=self.cf_bin_edges,
+            labels=self.cf_bin_display_labels,
+            right=True,
+        )
+
+        # Grouped summary: one row per (mask, cf_range)
+        df_grouped = (
+            df.groupby(["mask", "cf_range"], observed=True)
+            .agg(
+                cf_mean=("cf_mean", "mean"),
+                P_MW=("P_MW", "sum"),
+                E_GWh=("E_GWh", "sum"),
+            )
+            .reset_index()
+        )
+
         out_dir = os.path.join(self.config["paths"]["turbine_placement_validation_dir"], rcp)
         path = os.path.join(
             out_dir, f"validation_all_masks_{datetime.now().strftime('%Y-%m-%d')}.xlsx"
         )
-        df.to_excel(path, index=False)
+        with pd.ExcelWriter(path, engine="openpyxl") as writer:
+            df.to_excel(writer, sheet_name="by_municipality", index=False)
+            df_grouped.to_excel(writer, sheet_name="by_mask_cf_range", index=False)
         logging.info(f"Saved combined validation: {path}")
 
 
