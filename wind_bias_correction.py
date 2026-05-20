@@ -856,54 +856,7 @@ def main(overrides: dict = None):
                 years_written.append(year)
                 print(f"Saved: {out_path}")
 
-                # Save temporal means as a lightweight diagnostic (lat×lon only, no time dim).
-                # mean_simp == mean_corrected should hold for signal_preserving_qdm; divergence
-                # in other methods reveals the reference-year sampling artifact.
-                means_grid = np.full((3, n_lat, n_lon), np.nan, dtype=np.float32)
-                means_grid[0, row_idx, col_idx] = simp_valid.mean(dim="time").values
-                means_grid[1, row_idx, col_idx] = wind_corrected_valid.mean(dim="time").values
-                means_grid[2, row_idx, col_idx] = obs_mean_valid
-
-                spatial_coords = {"lat": obs_da.lat, "lon": obs_da.lon}
-                spatial_dims   = ["lat", "lon"]
-                ds_means = xr.Dataset({
-                    "mean_simp":      xr.DataArray(means_grid[0], coords=spatial_coords, dims=spatial_dims,
-                                                   attrs={"description": "temporal mean of climate model projection (simp)"}),
-                    "mean_corrected": xr.DataArray(means_grid[1], coords=spatial_coords, dims=spatial_dims,
-                                                   attrs={"description": "temporal mean of bias-corrected output"}),
-                    "mean_obs":       xr.DataArray(means_grid[2], coords=spatial_coords, dims=spatial_dims,
-                                                   attrs={"description": "temporal mean of historical observations"}),
-                })
-                means_path = os.path.join(wind_downscaled_dir, f"wind_means_diagnostic_{rcp}_{year}.nc")
-                ds_means.to_netcdf(means_path)
-                print(f"Saved means diagnostic: {means_path}")
-
-                # For coarse_cell_group_scaling: save the per-coarse-cell aggregate mean
-                # as a GeoTIFF at the climate model's 11km resolution.  Each cell value is
-                # the mean over all fine pixels assigned to that coarse cell — by construction
-                # this equals mean(simp) for that cell and can be used to verify alignment.
-                if downscaling_method == "coarse_cell_group_scaling":
-                    sim_shape = sim_lats_2d.shape  # (n_lat_sim, n_lon_sim)
-                    coarse_means_grid = np.full(sim_shape, np.nan, dtype=np.float32)
-                    for _cell_idx in np.unique(nn_idx):
-                        _group = np.where(nn_idx == _cell_idx)[0]
-                        _r, _c = np.unravel_index(_cell_idx, sim_shape)
-                        coarse_means_grid[_r, _c] = wind_corrected_valid.values[:, _group].mean()
-
-                    coarse_da = xr.DataArray(
-                        coarse_means_grid,
-                        dims=["y", "x"],
-                        coords={"y": wind_ref.lat.values, "x": wind_ref.lon.values},
-                        attrs={"description": f"Coarse-cell aggregate mean wind speed (100m), {rcp} {year}",
-                               "units": "m/s"}
-                    )
-                    coarse_da = coarse_da.rio.set_spatial_dims(x_dim="x", y_dim="y")
-                    coarse_da = coarse_da.rio.write_crs("EPSG:4326")
-                    tiff_path = os.path.join(wind_downscaled_dir, f"wind_coarse_cell_means_{rcp}_{year}.tif")
-                    coarse_da.rio.to_raster(tiff_path)
-                    print(f"Saved coarse-cell means GeoTIFF: {tiff_path}")
-
-                del full_vals, wind_corrected, means_grid, ds_means  # free ~37 GB before next year
+                del full_vals, wind_corrected  # free ~37 GB before next year
             else:
                 print(f"Bias correction failed for year {year}")
 
