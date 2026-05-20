@@ -46,13 +46,7 @@ def _resolve_single_mask(overrides: dict) -> None:
     if overrides.get("processing", {}).get("placement_masks"):
         return  # placement_masks already set explicitly — nothing to do
 
-    # Load wind_turbine_placement config to find the masks directory
-    toml_path = Path(__file__).parent / "modules_playlist" / "wind_turbine_placement.toml"
-    with open(toml_path, "rb") as f:
-        wtp_cfg = tomllib.load(f)
-    _deep_merge(wtp_cfg, overrides)   # apply pipeline overrides on top
-
-    masks_dir = Path(wtp_cfg.get("paths", {}).get("placement_masks_dir", ""))
+    masks_dir = Path(overrides.get("paths", {}).get("placement_masks_dir", ""))
     if not masks_dir or not masks_dir.exists():
         log.warning(f"single_mask=true but placement_masks_dir not found: {masks_dir}")
         return

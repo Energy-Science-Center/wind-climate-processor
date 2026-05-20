@@ -43,9 +43,7 @@ except ModuleNotFoundError:
 
 def load_config(config_path: Optional[str] = None) -> Dict:
     if config_path is None:
-        config_path = (
-            Path(__file__).parent / "modules_playlist" / "windtopo_nc.toml"
-        )
+        return {}
     config_path = Path(config_path)
     if not config_path.exists():
         raise FileNotFoundError(f"Config not found: {config_path}")
@@ -174,13 +172,16 @@ def main(overrides: dict = None, config_path: Optional[str] = None) -> None:
         format="%(asctime)s - %(levelname)s - %(message)s",
     )
 
-    test_mode = not cfg.get("processing", {}).get("full_year", True)
+    proc = cfg.get("processing", {})
+    test_mode = not proc.get("windtopo_full_year", proc.get("full_year", True))
 
-    paths = cfg["paths"]
+    paths = cfg.get("paths", {})
     root = Path(__file__).parent
-    tif_dir = root / paths["tif_dir"]
-    out_nc  = root / (paths["output_nc_test"] if test_mode else paths["output_nc"])
-    out_tif = root / (paths["output_mean_tif_test"] if test_mode else paths["output_mean_tif"])
+    tif_dir = root / (paths.get("wind_historical_tif_dir") or paths["tif_dir"])
+    nc_dir  = root / (paths.get("wind_historical_nc_dir") or paths["tif_dir"])
+    suffix  = "_test" if test_mode else ""
+    out_nc  = nc_dir / f"WindTopo_windspeed_100m_res5x{suffix}.nc"
+    out_tif = nc_dir / f"WindTopo_windspeed_100m_res5x_mean{suffix}.tif"
 
     if out_nc.exists():
         logging.info(f"WindTopo NC already exists — skipping Stage 0: {out_nc}")
