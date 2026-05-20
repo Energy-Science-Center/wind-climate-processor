@@ -441,7 +441,7 @@ class WindTurbinePlacement:
         if da.rio.crs is None:
             da = da.rio.write_crs("EPSG:4326")
 
-        da_resampled = da.rio.reproject_match(ref_mask, resampling=Resampling.nearest)
+        da_resampled = da.rio.reproject_match(ref_mask, resampling=Resampling.average)
         da_resampled.rio.to_raster(resampled_tif)
         logging.info(
             f"Saved resampled CF TIF: {resampled_tif}  "
