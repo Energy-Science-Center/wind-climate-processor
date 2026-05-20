@@ -11,7 +11,7 @@ folder_placement = "data/3_final_files/wind/turbine_placement/geojson"
 wind_capacity_factor_dir = "data/1_inputs/climate_wind/capacity_factor_1h_250m"
 
 # WindTopo mask TIF — used only to derive Switzerland crop extent
-wind_topo_mask = "data/1_inputs/historical/historical/WindTopo_windspeed_100m_res5x/CH_OREES_mask_2016_1h_quarterPx_2016010100_2016010105_vel_resX5_wt_100.tif"
+wind_topo_mask = "data/1_inputs/climate_wind/historical_1h_265m_tif/CH_OREES_mask_2016_1h_quarterPx_2016010100_2016010105_vel_resX5_wt_100.tif"
 
 # Pre-computed mean CF TIFs (output of wind_turbine_placement.py)
 climate_cf_mean_tif_dir = "data/2_intermediate_files/wind/climate_cf_mean"

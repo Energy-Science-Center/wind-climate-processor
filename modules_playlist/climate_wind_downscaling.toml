@@ -41,7 +41,7 @@ target_years = [2030]
 #   "coarse_cell_group_scaling" — Group all fine pixels per coarse cell; scale so
 #                                 their aggregate mean = climate model mean.
 #                                 Preserves within-cell spatial heterogeneity.
-downscaling_method = "coarse_cell_group_scaling"
+downscaling_method = "quantile_delta_mapping"
 
 # Number of quantiles — used by quantile_delta_mapping and signal_preserving_qdm
 n_quantiles = 100

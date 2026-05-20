@@ -1,0 +1,63 @@
+# =============================================================================
+# Wind Atlas turbine placement
+# =============================================================================
+# Standalone config for wind_turbine_placement.py using the pre-computed
+# annual capacity factor from the Swiss Wind Atlas (Weibull-derived TIF)
+# instead of climate model NC files.
+#
+# Run with:
+#   python wind_turbine_placement.py modules_playlist/wind_atlas_turbine_placement.toml
+#
+# The wind atlas TIF is at finer resolution than the placement masks.
+# wind_turbine_placement.py reprojects it to EPSG:4326 (average resampling)
+# and then reproject_match-es it to the placement mask grid before placement.
+# =============================================================================
+
+[module]
+name        = "wind_turbine_placement_wind_atlas"
+description = "Place wind turbines using Swiss Wind Atlas annual CF (Weibull-derived)"
+log_level   = "INFO"
+
+# =============================================================================
+# Paths
+# =============================================================================
+[paths]
+# --- wind atlas CF source (replaces hourly NC/Zarr) ---
+wind_atlas_cf_tif = "data/wind_atlas_capacity_factors.tif"
+
+# --- inputs (same as main pipeline) ---
+placement_masks_dir = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/combined_mask/EPSG_4326_combined_masks"
+wind_topo_mask      = "data/1_inputs/climate_wind/historical_high_temporal_spatial_resolution_tif/CH_OREES_mask_2016_1h_quarterPx_2016010100_2016010105_vel_resX5_wt_100.tif"
+municipalities_shp  = "H:/repos/s2z_BIO2NexusE/data/1_input/switzerland/municipality_js/municipality_js.shp"
+strgrid_dir         = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/strgrid"
+
+# Not used (wind_atlas_cf_tif takes precedence) but required by config loader
+wind_capacity_factor_dir = "data/1_inputs/climate_wind/capacity_factor_1h_250m"
+
+# Whether to exclude pixels where the WindTopo mask TIF has no data
+use_windtopo_data_mask = true
+
+# --- intermediates (wind-atlas subdirectory) ---
+climate_cf_mean_tif_dir          = "data/2_intermediate_files/wind/wind-atlas/cf_mean"
+turbine_placement_validation_dir = "data/2_intermediate_files/wind/turbine_placement/validation/wind-atlas"
+
+# --- outputs (wind-atlas subdirectory) ---
+turbine_placement_geojson_dir = "data/3_final_files/wind/turbine_placement/geojson/wind-atlas"
+
+# =============================================================================
+# Processing parameters
+# =============================================================================
+[processing]
+# "wind_atlas" is used as the scenario label → outputs go to rcp/wind_atlas/
+scenarios           = ["wind_atlas"]
+strgrid             = "strgrid2017"   # strgrid2017 | strgrid2040
+combined_rcp_cf     = false           # only one scenario, no combining needed
+
+CF_threshold        = 0.12            # minimum annual CF to consider a cell
+distance_threshold_m = 500            # minimum turbine spacing (metres)
+turbine_capacity_MW = 2.35            # E-92/2350
+
+# Mask filter — comment out to process all masks in placement_masks_dir
+placement_masks = ["CH3Div_pa_current_adjusted__Wind_Szenario3", "CH3Div_pa_current_adjusted__WindStrict_Szenario3", "CH3Div_pa_target_adjusted__Wind_Szenario3", "CH3Div_pa_target_adjusted__WindStrict_Szenario3"]
+
+single_mask = false   # true = only first mask (for testing)
