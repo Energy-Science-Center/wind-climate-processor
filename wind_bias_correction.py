@@ -44,10 +44,6 @@ def _deep_merge(base: dict, overrides: dict) -> dict:
     return base
 
 
-def load_config():
-    path = Path(__file__).parent / "modules_playlist" / "climate_wind_downscaling.toml"
-    with open(path, "rb") as f:
-        return tomllib.load(f)
 
 
 def get_simulated_wind_data(rcp, year_ref, years_target, climate_3h_11km_dir):
@@ -638,7 +634,7 @@ def main(overrides: dict = None):
     Configured via modules_playlist/climate_wind_downscaling.toml; pipeline
     overrides are merged on top.
     """
-    config = load_config()
+    config = {}
     if overrides:
         _deep_merge(config, overrides)
 

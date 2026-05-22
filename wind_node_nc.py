@@ -67,19 +67,6 @@ DIAGNOSE_MISSING_PROFILES: bool = True
 # Configuration
 # =============================================================================
 
-def load_config(config_path: Optional[str] = None) -> Dict:
-    if config_path is None:
-        config_path = Path(__file__).parent / "modules_playlist" / "wind_node_nc.toml"
-    config_path = Path(config_path)
-    if not config_path.exists():
-        raise FileNotFoundError(f"Config not found: {config_path}")
-    with open(config_path, "rb") as f:
-        return tomllib.load(f)
-
-
-DEFAULT_CONFIG = load_config()
-
-
 def _deep_merge(base: dict, overrides: dict) -> dict:
     """Recursively merge overrides into base (in-place). Returns base."""
     for k, v in overrides.items():
@@ -89,9 +76,8 @@ def _deep_merge(base: dict, overrides: dict) -> dict:
             base[k] = v
     return base
 
-_log_level = DEFAULT_CONFIG.get("module", {}).get("log_level", "INFO")
 logging.basicConfig(
-    level=getattr(logging, _log_level),
+    level=logging.INFO,
     format="%(asctime)s - %(levelname)s - %(message)s",
 )
 
@@ -172,8 +158,8 @@ class NodeDictClimate:
         >>> processor.process()
     """
 
-    def __init__(self, config_path: Optional[str] = None):
-        self.config = load_config(config_path) if config_path else DEFAULT_CONFIG
+    def __init__(self):
+        self.config = {}
 
         cf_bins_cfg = self.config.get("cf_bins", {})
         self.cf_bin_edges = cf_bins_cfg.get("edges", [0, 0.15, 0.2, 0.25, 0.3, 1])
@@ -187,7 +173,7 @@ class NodeDictClimate:
         winter_cfg = self.config.get("winter", {})
         self.winter_months = winter_cfg.get("months", [10, 11, 12, 1, 2, 3])
 
-        self.turbine_capacity_mw = self.config["processing"].get("turbine_capacity_MW", 2.35)
+        self.turbine_capacity_mw = self.config.get("processing", {}).get("turbine_capacity_MW", 2.35)
 
         self.turbine_placements: Optional[gpd.GeoDataFrame] = None
 
@@ -251,7 +237,7 @@ class NodeDictClimate:
 
         # 4. Discover placement GeoJSON files
         # Placements are saved in a per-RCP subfolder by wind_turbine_placement.py
-        folder_placement = Path(self.config["paths"]["folder_placement"]) / rcp
+        folder_placement = Path(self.config["paths"]["turbine_placement_geojson_dir"]) / rcp
         if not folder_placement.exists():
             logging.warning(f"Placement folder not found: {folder_placement}")
             return
@@ -396,7 +382,7 @@ class NodeDictClimate:
         logging.info(f"KDTree built from {len(flat_lats)} CF grid cells")
 
         # GeoJSONs from the combined placement folder
-        folder_placement = Path(self.config["paths"]["folder_placement"]) / "combined"
+        folder_placement = Path(self.config["paths"]["turbine_placement_geojson_dir"]) / "combined"
         if not folder_placement.exists():
             logging.warning(f"Combined placement folder not found: {folder_placement}")
             return
@@ -987,12 +973,15 @@ def main(overrides: dict = None):
     processor = NodeDictClimate()
     if overrides:
         _deep_merge(processor.config, overrides)
-        # Re-apply performance settings: __init__ cached them before overrides were merged
+        # Re-apply settings cached in __init__ before overrides were merged
         perf = processor.config.get("performance", {})
         processor.available_ram_gb = perf.get("available_ram_gb", processor.available_ram_gb)
         dask_threads = perf.get("dask_threads", 0)
         if dask_threads > 0:
             dask.config.set(scheduler="threads", num_workers=dask_threads)
+        processor.turbine_capacity_mw = processor.config.get("processing", {}).get(
+            "turbine_capacity_MW", processor.turbine_capacity_mw
+        )
     _resolve_strgrid_paths(processor.config)
     processor.process()
 

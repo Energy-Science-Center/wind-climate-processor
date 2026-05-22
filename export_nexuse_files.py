@@ -89,8 +89,8 @@ DEFAULT_END_YEAR_SPAN   = 9
 # =============================================================================
 
 def _load_config(config_path: Path) -> dict:
-    if not config_path.exists():
-        raise FileNotFoundError(f"Config not found: {config_path}")
+    if not config_path or not Path(config_path).exists():
+        return {}
     with open(config_path, "rb") as f:
         return tomllib.load(f)
 

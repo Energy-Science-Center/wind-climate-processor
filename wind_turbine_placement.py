@@ -58,19 +58,6 @@ except ModuleNotFoundError:
 # Configuration
 # =============================================================================
 
-def load_config(config_path: Optional[str] = None) -> Dict:
-    if config_path is None:
-        config_path = Path(__file__).parent / "modules_playlist" / "wind_turbine_placement.toml"
-    config_path = Path(config_path)
-    if not config_path.exists():
-        raise FileNotFoundError(f"Config not found: {config_path}")
-    with open(config_path, "rb") as f:
-        return tomllib.load(f)
-
-
-DEFAULT_CONFIG = load_config()
-
-
 def _deep_merge(base: dict, overrides: dict) -> dict:
     """Recursively merge overrides into base (in-place). Returns base."""
     for k, v in overrides.items():
@@ -80,9 +67,8 @@ def _deep_merge(base: dict, overrides: dict) -> dict:
             base[k] = v
     return base
 
-_log_level = DEFAULT_CONFIG.get("module", {}).get("log_level", "INFO")
 logging.basicConfig(
-    level=getattr(logging, _log_level),
+    level=logging.INFO,
     format="%(asctime)s - %(levelname)s - %(message)s",
 )
 
@@ -162,8 +148,8 @@ class WindTurbinePlacement:
         >>> processor.process()
     """
 
-    def __init__(self, config_path: Optional[str] = None):
-        self.config = load_config(config_path) if config_path else DEFAULT_CONFIG
+    def __init__(self):
+        self.config = {}
         self.gdf_municipalities: Optional[gpd.GeoDataFrame] = None
         self.gdf_voronoi: Optional[gpd.GeoDataFrame] = None
         self.wind_raster: Optional[xr.DataArray] = None
@@ -776,8 +762,8 @@ class WindTurbinePlacement:
 # Entry points
 # =============================================================================
 
-def main(config_path: Optional[str] = None, overrides: dict = None):
-    processor = WindTurbinePlacement(config_path)
+def main(overrides: dict = None):
+    processor = WindTurbinePlacement()
     if overrides:
         _deep_merge(processor.config, overrides)
     _resolve_strgrid_paths(processor.config)
@@ -785,6 +771,4 @@ def main(config_path: Optional[str] = None, overrides: dict = None):
 
 
 if __name__ == "__main__":
-    import sys
-    cfg = sys.argv[1] if len(sys.argv) > 1 else None
-    main(config_path=cfg)
+    main()

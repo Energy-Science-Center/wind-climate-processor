@@ -177,8 +177,8 @@ def main(overrides: dict = None, config_path: Optional[str] = None) -> None:
 
     paths = cfg.get("paths", {})
     root = Path(__file__).parent
-    tif_dir = root / (paths.get("wind_historical_tif_dir") or paths["tif_dir"])
-    nc_dir  = root / (paths.get("wind_historical_nc_dir") or paths["tif_dir"])
+    tif_dir = root / paths["wind_historical_tif_dir"]
+    nc_dir  = root / paths["wind_historical_nc_dir"]
     suffix  = "_test" if test_mode else ""
     out_nc  = nc_dir / f"WindTopo_windspeed_100m_res5x{suffix}.nc"
     out_tif = nc_dir / f"WindTopo_windspeed_100m_res5x_mean{suffix}.tif"

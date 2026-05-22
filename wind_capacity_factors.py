@@ -34,14 +34,8 @@ def _deep_merge(base: dict, overrides: dict) -> dict:
     return base
 
 
-def load_config():
-    path = Path(__file__).parent / "modules_playlist" / "compute_wind_power.toml"
-    with open(path, "rb") as f:
-        return tomllib.load(f)
-
-
 def main(overrides: dict = None):
-    config = load_config()
+    config = {}
     if overrides:
         _deep_merge(config, overrides)
 

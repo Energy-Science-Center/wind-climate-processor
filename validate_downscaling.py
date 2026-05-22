@@ -75,7 +75,7 @@ def _deep_merge(base: dict, overrides: dict) -> dict:
 
 def _load_config(config_path: Optional[str] = None) -> dict:
     if config_path is None:
-        config_path = Path(__file__).parent / "modules_playlist" / "climate_wind_downscaling.toml"
+        return {}
     with open(config_path, "rb") as f:
         return tomllib.load(f)
 
