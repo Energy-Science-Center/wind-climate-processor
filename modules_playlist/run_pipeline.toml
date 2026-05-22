@@ -5,10 +5,10 @@
 windtopo_nc            = false   # Stage 0: TIFs → WindTopo NC + mean TIF (run once before first use)
 downscale_wind         = false   # Stage 1: QDM bias correction → wind_speed_100m_downscaled_{rcp}.nc
 validate_downscaling   = false   # Stage 1.1 validation (optional): diagnostics → downscaling_validation/
-compute_wind_power     = true    # Stage 2: power curve lookup  → wind_power_{rcp}.nc
+compute_wind_power     = false    # Stage 2: power curve lookup  → wind_power_{rcp}.nc
 wind_turbine_placement = false   # Stage 3: turbine placement   → turbine_placement_{mask}_{rcp}.geojson
-wind_node_nc           = false   # Stage 4: node aggregation    → node_dict_{mask}_{rcp}.nc
-export_nexuse_files    = false   # Stage 5: Nexus-E export      → profiles.csv + gens.csv
+wind_node_nc           = true   # Stage 4: node aggregation    → node_dict_{mask}_{rcp}.nc
+export_nexuse_files    = true   # Stage 5: Nexus-E export      → profiles.csv + gens.csv
 
 # =============================================================================
 # Processing parameters (shared across all steps)
@@ -39,7 +39,7 @@ n_quantiles        = 100           # quantiles for quantile_delta_mapping and si
 [paths]
 # --- external repos (machine-specific) ---
 strgrid_dir           = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/strgrid"
-placement_masks_dir   = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/combined_mask/EPSG_4326_combined_masks"
+placement_masks_dir   = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/combined_mask"
 gensTemplate          = "H:/repos/s2z_BIO2NexusE/data/1_input/nexuse/gensTemplate.csv"
 municipalities_shp    = "H:/repos/s2z_BIO2NexusE/data/1_input/switzerland/municipality_js/municipality_js.shp"
 
@@ -54,7 +54,7 @@ wind_speed_1h_11km_dir       = "data/1_inputs/climate_wind/wind_speed_1h_11km"
 downscaling_validation_dir   = "data/2_intermediate_files/wind/downscaling_validation"
 wind_downscaled_dir          = "data/1_inputs/climate_wind/downscaled_data"
 wind_capacity_factor_dir     = "data/1_inputs/climate_wind/capacity_factor_1h_250m"
-climate_cf_mean_tif_dir      = "data/2_intermediate_files/wind/climate_cf_mean"
+climate_cf_mean_tif_dir      = "data/2_intermediate_files/wind/climate_cf_mean/quantile-delta-mapping"
 turbine_placement_validation_dir = "data/2_intermediate_files/wind/turbine_placement/validation"
 node_nc_validation_dir           = "data/2_intermediate_files/wind/node_nc_validation"
 
