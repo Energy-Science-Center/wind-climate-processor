@@ -8,7 +8,7 @@ from windpowerlib.data import store_turbine_data_from_oedb
 import xarray as xr
 
 EUROPE_TURBINES = ["E-126/7580", "SWT120/3600", "SWT142/3150"]
-CH_TURBINES = ["E-82/2300", "E-92/2350", "V90/2000", "V112/3300"]
+CH_TURBINES = ["E-82/2300", "E-92/2350", "E-141/4200", "V90/2000", "V112/3300"]
 
 EUROPE_HUB_HEIGHTS = {
     "SWT142/3150": 129,  # this turbine has 3 possible hub heights. We choose the one in the middle.
@@ -16,7 +16,10 @@ EUROPE_HUB_HEIGHTS = {
     "E-126/7580": 127,
 }
 
-CH_HUB_HEIGHTS = {"E-82/2300": 98, "E-92/2350": 98, "V90/2000": 95, "V112/3300": 94}
+CH_HUB_HEIGHTS = {"E-82/2300": 98, "E-92/2350": 98, "E-141/4200": 114, "V90/2000": 95, "V112/3300": 94}
+
+# Hub heights for turbines not in windpowerlib
+CUSTOM_HUB_HEIGHTS = {"LTW90/2000": 80}
 
 
 def cubic_spline_interpol(power: pd.DataFrame) -> pd.DataFrame:
