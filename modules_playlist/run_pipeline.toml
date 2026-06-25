@@ -7,7 +7,7 @@ downscale_wind         = false   # Stage 1: QDM bias correction → wind_speed_1
 validate_downscaling   = false   # Stage 1.1 validation (optional): diagnostics → downscaling_validation/
 compute_wind_power     = false    # Stage 2: power curve lookup  → wind_power_{rcp}.nc
 wind_turbine_placement = false   # Stage 3: turbine placement   → turbine_placement_{mask}_{rcp}.geojson
-wind_node_nc           = true   # Stage 4: node aggregation    → node_dict_{mask}_{rcp}.nc
+wind_node_nc           = false   # Stage 4: node aggregation    → node_dict_{mask}_{rcp}.nc
 export_nexuse_files    = true   # Stage 5: Nexus-E export      → profiles.csv + gens.csv
 
 # =============================================================================
@@ -18,7 +18,7 @@ scenarios    = ["rcp26", "rcp85"]  # RCP scenarios to run: rcp26 | rcp85
 target_years = [2030]              # fallback only — ignored when year_map covers the scenario
 ref_year     = 2016                # climate model reference year for QDM (Stage 1)
 turbine_type = "E-92/2350"         # power curve: E-82/2300 | E-92/2350 | V90/2000 | V112/3300
-strgrid      = "strgrid2017"       # node grid: strgrid2017 | strgrid2040
+strgrid      = "strgrid2040"       # node grid: strgrid2017 | strgrid2040
 
 # Turbine placement mask filter (Stages 3–5)
 placement_masks = ["CH3Div_pa_current_adjusted__Wind_Szenario3", "CH3Div_pa_current_adjusted__WindStrict_Szenario3", "CH3Div_pa_target_adjusted__Wind_Szenario3", "CH3Div_pa_target_adjusted__WindStrict_Szenario3"] 
