@@ -160,6 +160,15 @@ def _resolve_strgrid_paths(config: dict) -> None:
     logging.info(f"strgrid='{strgrid}': voronoi_shp → {shp_files[0].name}")
     logging.info(f"strgrid='{strgrid}': node_codes  → {node_codes.name}")
 
+    # Node-level outputs are specific to this strgrid version — append it as
+    # the final path segment so different strgrid runs never overwrite each other.
+    # run_pipeline.py shares one [paths] dict across stages, so this must be
+    # idempotent against being called more than once on the same dict.
+    for key in ("node_nc_dir", "nexuse_csv_dir"):
+        base_dir = config["paths"].get(key)
+        if base_dir and Path(base_dir).name != strgrid:
+            config["paths"][key] = str(Path(base_dir) / strgrid)
+
 
 # =============================================================================
 # Cost helpers  (identical to s2z_BIO2NexusE wind_node_nc_to_nexuse.py)

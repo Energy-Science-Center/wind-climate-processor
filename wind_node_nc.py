@@ -137,6 +137,15 @@ def _resolve_strgrid_paths(config: dict) -> None:
     logging.info(f"strgrid='{strgrid}': voronoi_shp → {shp_files[0].name}")
     logging.info(f"strgrid='{strgrid}': node_codes  → {node_codes.name}")
 
+    # Node-level outputs are specific to this strgrid version — append it as
+    # the final path segment so different strgrid runs never overwrite each other.
+    # run_pipeline.py shares one [paths] dict across stages, so this must be
+    # idempotent against being called more than once on the same dict.
+    for key in ("node_nc_dir", "node_nc_validation_dir"):
+        base_dir = config["paths"].get(key)
+        if base_dir and Path(base_dir).name != strgrid:
+            config["paths"][key] = str(Path(base_dir) / strgrid)
+
 
 # =============================================================================
 # Main Class
@@ -510,13 +519,27 @@ class NodeDictClimate:
 
 
     def _load_turbine_placements(self, geojson_path: str) -> None:
-        """Load placement GeoJSON, ensure EPSG:4326, assign node_id via Voronoi if missing."""
+        """
+        Load placement GeoJSON, ensure EPSG:4326, and resolve node_id for the
+        current strgrid.
+
+        Placement itself (turbine location, cf_value, municipality) is strgrid-
+        independent, so one shared GeoJSON accumulates one node_{strgrid} column
+        per strgrid version it has ever been re-noded against. If the column for
+        the current strgrid is missing, it's derived via a Voronoi sjoin and
+        written back to the GeoJSON so it never needs recomputing.
+        """
         self.turbine_placements = gpd.read_file(geojson_path)
         if self.turbine_placements.crs.to_string() != "EPSG:4326":
             self.turbine_placements = self.turbine_placements.to_crs("EPSG:4326")
 
-        if "node_id" not in self.turbine_placements.columns:
-            logging.info("No node_id in GeoJSON — assigning via Voronoi sjoin")
+        strgrid = self.config.get("processing", {}).get("strgrid")
+        if not strgrid:
+            raise ValueError("processing.strgrid must be set to resolve node_id")
+        col_name = f"node_{strgrid}"
+
+        if col_name not in self.turbine_placements.columns:
+            logging.info(f"No {col_name} in GeoJSON — assigning via Voronoi sjoin")
             voronoi_path = self.config["paths"]["voronoi_shp"]
             gdf_voronoi = gpd.read_file(voronoi_path).to_crs("EPSG:4326")
             self.turbine_placements = gpd.sjoin(
@@ -525,9 +548,15 @@ class NodeDictClimate:
                 how="left",
                 predicate="within",
             ).drop(columns=["index_right"], errors="ignore")
-            n_missing = self.turbine_placements["node_id"].isna().sum()
+            self.turbine_placements.rename(columns={"node_id": col_name}, inplace=True)
+            n_missing = self.turbine_placements[col_name].isna().sum()
             if n_missing:
                 logging.warning(f"{n_missing} turbines not assigned to any node — will be skipped")
+
+            self.turbine_placements.to_file(geojson_path, driver="GeoJSON")
+            logging.info(f"Cached {col_name} back into {Path(geojson_path).name}")
+
+        self.turbine_placements["node_id"] = self.turbine_placements[col_name]
 
         logging.info(
             f"Loaded {len(self.turbine_placements)} turbines from {Path(geojson_path).name}"

@@ -74,62 +74,6 @@ logging.basicConfig(
 
 
 # =============================================================================
-# Strgrid path resolver
-# =============================================================================
-
-def _resolve_strgrid_paths(config: dict) -> None:
-    """
-    Resolve voronoi_shp and node_codes from strgrid_dir + strgrid version,
-    and inject them into config["paths"] in-place.
-
-    Expected folder layout under strgrid_dir:
-        strgird{year}/
-            nodeCodes_strgrid{year}.xlsx
-            strgird{year}_shp/
-                *.shp
-
-    processing.strgrid must be "strgrid2017" or "strgrid2040".
-    """
-    strgrid = config.get("processing", {}).get("strgrid")
-    if not strgrid:
-        return
-
-    strgrid_dir = config.get("paths", {}).get("strgrid_dir")
-    if not strgrid_dir:
-        raise ValueError(
-            "processing.strgrid is set but paths.strgrid_dir is missing in config"
-        )
-
-    year = strgrid.replace("strgrid", "")           # "2017" or "2040"
-    subfolder  = Path(strgrid_dir) / f"strgird{year}"
-    shp_folder = subfolder / f"strgird{year}_shp"
-    node_codes = subfolder / f"nodeCodes_strgrid{year}.xlsx"
-
-    # Voronoi shapefile
-    shp_files = list(shp_folder.glob("*.shp")) if shp_folder.exists() else []
-    if not shp_files:
-        raise FileNotFoundError(
-            f"Voronoi shapefile not found for strgrid='{strgrid}'.\n"
-            f"  Looked in:        {shp_folder}\n"
-            f"  Expected pattern: *.shp"
-        )
-
-    # nodeCodes
-    if not node_codes.exists():
-        raise FileNotFoundError(
-            f"nodeCodes file not found for strgrid='{strgrid}'.\n"
-            f"  Looked in:      {subfolder}\n"
-            f"  Expected name:  nodeCodes_strgrid{year}.xlsx"
-        )
-
-    config.setdefault("paths", {})
-    config["paths"]["voronoi_shp"] = str(shp_files[0])
-    config["paths"]["node_codes"]  = str(node_codes)
-    logging.info(f"strgrid='{strgrid}': voronoi_shp → {shp_files[0].name}")
-    logging.info(f"strgrid='{strgrid}': node_codes  → {node_codes.name}")
-
-
-# =============================================================================
 # Main Class
 # =============================================================================
 
@@ -151,7 +95,6 @@ class WindTurbinePlacement:
     def __init__(self):
         self.config = {}
         self.gdf_municipalities: Optional[gpd.GeoDataFrame] = None
-        self.gdf_voronoi: Optional[gpd.GeoDataFrame] = None
         self.wind_raster: Optional[xr.DataArray] = None
         self.windtopo_valid_mask: Optional[xr.DataArray] = None
         self.all_gdfs: List[gpd.GeoDataFrame] = []
@@ -169,7 +112,6 @@ class WindTurbinePlacement:
         combined_rcp_cf = self.config.get("processing", {}).get("combined_rcp_cf", False)
 
         self._load_municipalities()
-        self._load_voronoi()
         self._validate_mask_configuration()
         self._load_windtopo_data_mask()
 
@@ -250,11 +192,6 @@ class WindTurbinePlacement:
         gdf_path = self.config["paths"]["municipalities_shp"]
         self.gdf_municipalities = gpd.read_file(gdf_path)
         logging.info(f"Loaded {len(self.gdf_municipalities)} municipalities")
-
-    def _load_voronoi(self) -> None:
-        voronoi_path = self.config["paths"]["voronoi_shp"]
-        self.gdf_voronoi = gpd.read_file(voronoi_path)
-        logging.info(f"Loaded {len(self.gdf_voronoi)} Voronoi node polygons")
 
     def _validate_mask_configuration(self) -> None:
         placement_masks_dir = self.config.get("paths", {}).get("placement_masks_dir")
@@ -662,7 +599,7 @@ class WindTurbinePlacement:
     def _validate_placement(
         self, gdf_placed: gpd.GeoDataFrame, mask_name: str
     ) -> Tuple[gpd.GeoDataFrame, pd.DataFrame]:
-        """Spatial-join turbines to municipalities and Voronoi nodes, compute summary stats."""
+        """Spatial-join turbines to municipalities, compute summary stats."""
         turbine_crs = self.wind_raster.rio.crs
 
         gdf_muni = self.gdf_municipalities.to_crs(turbine_crs)
@@ -674,19 +611,6 @@ class WindTurbinePlacement:
         )
         gdf_placed.rename(columns={"NAME": "municipality"}, inplace=True)
         gdf_placed.drop(columns=["index_right"], errors="ignore", inplace=True)
-
-        # Assign Nexus-E node_id via Voronoi polygons
-        gdf_voronoi = self.gdf_voronoi.to_crs(turbine_crs)
-        gdf_placed = gpd.sjoin(
-            gdf_placed,
-            gdf_voronoi[["node_id", "geometry"]],
-            how="left",
-            predicate="within",
-        )
-        gdf_placed.drop(columns=["index_right"], errors="ignore", inplace=True)
-        n_missing = gdf_placed["node_id"].isna().sum()
-        if n_missing:
-            logging.warning(f"{n_missing} turbines not assigned to any Voronoi node")
 
         gdf_placed["mask"] = mask_name
 
@@ -766,7 +690,6 @@ def main(overrides: dict = None):
     processor = WindTurbinePlacement()
     if overrides:
         _deep_merge(processor.config, overrides)
-    _resolve_strgrid_paths(processor.config)
     processor.process()
 
 
