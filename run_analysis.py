@@ -1141,6 +1141,7 @@ def turbine_annual_cf(paths: dict, year_map: dict, scenarios: list,
 
     cf_dir   = paths["wind_capacity_factor_dir"]
     geo_dir  = paths["turbine_placement_geojson_dir"]
+    node_id_col: str = paths.get("_node_id_col", "node_id")
     available_ram_gb: float = performance.get("available_ram_gb", 0)
 
     geojson_candidates = sorted(Path(geo_dir).glob("*.geojson"))
@@ -1201,7 +1202,7 @@ def turbine_annual_cf(paths: dict, year_map: dict, scenarios: list,
                         "dataset":      dataset_name,
                         "turbine_id":   row.turbine_id,
                         "municipality": getattr(row, "municipality", ""),
-                        "node_id":      getattr(row, "node_id", ""),
+                        "node_id":      getattr(row, node_id_col, ""),
                         "rcp":          rcp,
                         "year":         nexus_year,
                         "cf_mean":      float(cf_means[i]),
@@ -1259,6 +1260,7 @@ def turbine_annual_wind(paths: dict, year_map: dict, scenarios: list,
     wind_dir  = paths["climate_3h_11km_dir"]
     geo_dir   = paths["turbine_placement_geojson_dir"]
     hist_nc   = Path(paths["wind_historical_nc_dir"]) / "WindTopo_windspeed_100m_res5x.nc"
+    node_id_col: str = paths.get("_node_id_col", "node_id")
     available_ram_gb: float = performance.get("available_ram_gb", 0)
 
     WIND_PATTERN = "wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_{rcp}.nc"
@@ -1440,7 +1442,7 @@ def turbine_annual_wind(paths: dict, year_map: dict, scenarios: list,
                         "source": "rcp_3h_11km", "mask": dataset_name,
                         "turbine_id":   row.turbine_id,
                         "municipality": getattr(row, "municipality", ""),
-                        "node_id":      getattr(row, "node_id", ""),
+                        "node_id":      getattr(row, node_id_col, ""),
                         "rcp": rcp, "year": nexus_year,
                         "wind_speed":       float(ws_all[i]),
                         "wind_speed_cubed": float(ws3_all[i]),
@@ -1477,7 +1479,7 @@ def turbine_annual_wind(paths: dict, year_map: dict, scenarios: list,
                     "source": "historic_1h_250m", "mask": dataset_name,
                     "turbine_id":   row.turbine_id,
                     "municipality": getattr(row, "municipality", ""),
-                    "node_id":      getattr(row, "node_id", ""),
+                    "node_id":      getattr(row, node_id_col, ""),
                     "rcp": "historic", "year": EXTRA_YEAR,
                     "wind_speed":       float(unique_ws_h[inverse_h][i]),
                     "wind_speed_cubed": float(unique_ws3_h[inverse_h][i]),
@@ -1543,6 +1545,7 @@ def main():
     paths = dict(pipeline_cfg.get("paths", {}))
     perf  = pipeline_cfg.get("performance", {})
     paths["_performance"] = perf
+    paths["_node_id_col"] = f"node_{pipeline_cfg.get('processing', {}).get('strgrid')}"
 
     log.info("run_analysis.py starting …")
     log.info(f"Scenarios: {scenarios}")
