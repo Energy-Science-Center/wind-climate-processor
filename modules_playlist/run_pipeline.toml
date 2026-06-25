@@ -26,6 +26,7 @@ placement_masks = ["CH3Div_pa_current_adjusted__Wind_Szenario3", "CH3Div_pa_curr
 
 single_mask     = false            # true = only first mask (for testing)
 combined_rcp_cf = true
+output_format   = "db-format"     # "db-format" | "historic-upload-format"
 
 # --- Stage 0 ---
 windtopo_full_year = true          # false = first TIF only (~6 h), for a quick spatial check

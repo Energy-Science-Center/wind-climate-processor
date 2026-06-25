@@ -30,6 +30,8 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from column_map import apply_db_format_gens, apply_db_format_profiles
+
 try:
     import tomllib
 except ModuleNotFoundError:
@@ -499,6 +501,7 @@ def _process_single_nc(
     year_config: dict,
     year_pairs_map: dict,   # {nexus_year: (start_year, end_year)}
     cols_order: list,
+    output_format: str = "db-format",
 ) -> None:
     """Process one NC file → profiles.csv + gens.csv in a named sub-folder.
 
@@ -567,14 +570,20 @@ def _process_single_nc(
     gens_path     = os.path.join(nc_output_dir, "gens.csv")
 
     df_profiles_out = _sanitize_df(df_profiles.drop(columns=["node", "P"], errors="ignore"))
-    df_profiles_out.to_csv(profiles_path, index=False, chunksize=100_000)
+    if output_format == "db-format":
+        df_profiles_out = apply_db_format_profiles(df_profiles_out)
+    df_profiles_out.to_csv(profiles_path, index=False, encoding="utf-8-sig", chunksize=100_000)
     logging.info(f"Saved profiles: {profiles_path}")
 
     if not df_gens.empty:
-        gens_cols = [c for c in cols_order if c in df_gens.columns]
-        if "Lifetime (yr)" in df_gens.columns and "Lifetime (yr)" not in gens_cols:
-            gens_cols.append("Lifetime (yr)")
-        _sanitize_df(df_gens[gens_cols]).to_csv(gens_path, index=False)
+        if output_format == "db-format":
+            gens_out = apply_db_format_gens(df_gens)
+        else:
+            gens_cols = [c for c in cols_order if c in df_gens.columns]
+            if "Lifetime (yr)" in df_gens.columns and "Lifetime (yr)" not in gens_cols:
+                gens_cols.append("Lifetime (yr)")
+            gens_out = _sanitize_df(df_gens[gens_cols])
+        gens_out.to_csv(gens_path, index=False, encoding="utf-8-sig")
     logging.info(f"Saved gens:     {gens_path}")
 
 
@@ -663,6 +672,8 @@ def main(overrides: dict = None) -> None:
         ic_lookup=ic_lookup,
     )
 
+    output_format = config.get("processing", {}).get("output_format", "db-format")
+
     # --- End-year mapping ---
     end_years_cfg = config.get("end_years", {})
     year_pairs_list = _build_year_pairs(years, end_years_cfg)
@@ -688,6 +699,7 @@ def main(overrides: dict = None) -> None:
                 year_config,
                 year_pairs_map,
                 cols_order,
+                output_format=output_format,
             )
             n_ok += 1
         except Exception as e:
