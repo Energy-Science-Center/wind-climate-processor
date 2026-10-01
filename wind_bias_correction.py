@@ -587,6 +587,95 @@ def apply_signal_preserving_qdm(obs, simp, n_quantiles=100):
     return xr.DataArray(out.astype(np.float32), coords=obs.coords, dims=obs.dims)
 
 
+def build_pooled_simh(rcp, simh_years, climate_3h_11km_dir):
+    """
+    Load all available years in [simh_years[0], simh_years[1]] from one RCP file,
+    interpolate each year to hourly and concatenate them (Feb 29 removed).
+
+    The pooled series replaces the single reference year as QDM baseline, so the
+    correction no longer depends on one random model year. Years missing in the
+    file (e.g. 2017) are skipped.
+
+    Returns
+    -------
+    (xr.DataArray (time, lat, lon), list[int])  pooled hourly series and years used
+    """
+    file_100 = os.path.join(climate_3h_11km_dir, "wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_" + rcp + ".nc")
+    with xr.open_dataset(file_100) as ds:
+        wind = ds["wind100m"]
+        years_in_file = set(int(y) for y in np.unique(wind.time.dt.year.values))
+        years = [y for y in range(simh_years[0], simh_years[1] + 1) if y in years_in_file]
+        hourly = [
+            interpolate_to_hourly(wind.sel(time=wind.time.dt.year == y).load(), y)
+            for y in years
+        ]
+    return _drop_feb29(xr.concat(hourly, dim="time")), years
+
+
+def apply_pooled_percentile_qdm(obs_px, simh_cells, simp_cells, cell_of_pixel, n_percentiles=99,
+                                max_scaling_factor=10.0, block_size=5000):
+    """
+    Multiplicative quantile delta mapping on probability percentiles, with a
+    multi-year model reference and constant correction beyond the outer percentiles.
+
+    Equivalent form of multiplicative QDM (Cannon et al. 2015):
+        out(t) = F_obs⁻¹(ε) · simp(t) / F_simh⁻¹(ε)  =  simp(t) · R(ε)
+        ε(t)   = F_simp(simp(t))            rank within the target year itself
+        R(τ)   = Q_obs(τ) / Q_simh(τ)        per-pixel correction function
+
+    - Q are percentiles 1..99 % (n_percentiles levels), not value bins as in cmethods.
+    - ε is clipped to the outer levels, so R is held constant in the tails (CH2018 setup).
+    - simh and simp are identical for all pixels of one coarse cell, so ε and Q_simh
+      are computed per cell; only Q_obs is computed per pixel.
+    - The output keeps the hourly sequence of the target year (time axis of simp).
+
+    Parameters
+    ----------
+    obs_px        : np.ndarray (time_obs, n_pixel)   observed reference (may contain NaN)
+    simh_cells    : np.ndarray (time_simh, n_cell)   pooled model reference years
+    simp_cells    : np.ndarray (time_simp, n_cell)   model target year
+    cell_of_pixel : np.ndarray (n_pixel,)            column index into the *_cells arrays
+    n_percentiles : int      number of percentile levels between 1 % and 99 %
+    max_scaling_factor : float  upper bound for R, guards against near-zero Q_simh
+    block_size    : int      pixels processed per block (limits RAM)
+
+    Returns
+    -------
+    np.ndarray (time_simp, n_pixel) float32
+    """
+    levels = np.linspace(0.01, 0.99, n_percentiles)
+    q_simh = np.quantile(simh_cells, levels, axis=0)  # (L, n_cell)
+    q_simp = np.quantile(simp_cells, levels, axis=0)  # (L, n_cell)
+
+    # Rank of each target-year hour within its own year; np.interp clips to the outer levels.
+    n_time, n_cell = simp_cells.shape
+    eps = np.empty((n_time, n_cell), dtype=np.float64)
+    for c in range(n_cell):
+        eps[:, c] = np.interp(simp_cells[:, c], q_simp[:, c], levels)
+
+    # Fractional position on the percentile axis → lower index + interpolation weight
+    pos = (eps - levels[0]) / (levels[-1] - levels[0]) * (n_percentiles - 1)
+    i_lo = np.clip(np.floor(pos).astype(np.int32), 0, n_percentiles - 2)
+    w_hi = (pos - i_lo).astype(np.float32)
+
+    n_pixel = obs_px.shape[1]
+    out = np.empty((n_time, n_pixel), dtype=np.float32)
+    for start in range(0, n_pixel, block_size):
+        blk = slice(start, min(start + block_size, n_pixel))
+        cells = cell_of_pixel[blk]
+        q_obs = np.nanquantile(obs_px[:, blk].astype(np.float64), levels, axis=0)  # (L, nb)
+        q_ref = q_simh[:, cells]
+        ratio = np.divide(q_obs, q_ref, out=np.ones_like(q_obs), where=q_ref > 0)
+        ratio = np.clip(ratio, 0.0, max_scaling_factor).astype(np.float32)
+
+        lo = i_lo[:, cells]
+        w = w_hi[:, cells]
+        r_t = (np.take_along_axis(ratio, lo, axis=0) * (1 - w)
+               + np.take_along_axis(ratio, lo + 1, axis=0) * w)
+        out[:, blk] = simp_cells[:, cells] * r_t
+    return out
+
+
 def apply_coarse_cell_group_scaling(obs_valid, simp_valid, nn_idx):
     """
     Scale observed fine-resolution pixels in groups, one group per coarse cell.
@@ -631,6 +720,7 @@ def main(overrides: dict = None):
       "delta_method"              — Delta Mapping (simpler, uses simh)
       "quantile_delta_mapping"    — Quantile Delta Mapping (uses simh)
       "signal_preserving_qdm"     — Obs→simp quantile mapping, no simh, mean-preserving
+      "pooled_percentile_qdm"     — QDM on percentiles, simh pooled over simh_years of the same RCP
     Configured via modules_playlist/climate_wind_downscaling.toml; pipeline
     overrides are merged on top.
     """
@@ -796,6 +886,16 @@ def main(overrides: dict = None):
         # Pre-compute obs temporal mean once — reused in diagnostics for every target year.
         obs_mean_valid = obs_valid.mean(dim="time").values  # shape: (n_valid,)
 
+        # pooled_percentile_qdm works per coarse cell: keep only the cells that own valid pixels.
+        if downscaling_method == "pooled_percentile_qdm":
+            used_cells, cell_of_pixel = np.unique(nn_idx, return_inverse=True)
+            simh_years = proc.get("simh_years", [ref_year, ref_year])
+            simh_pooled, simh_years_used = build_pooled_simh(rcp, simh_years, climate_3h_11km_dir)
+            simh_cells = simh_pooled.values.reshape(len(simh_pooled.time), -1)[:, used_cells]
+            logging.info(f"Pooled simh for {rcp}: years {simh_years_used} "
+                         f"({len(simh_pooled.time)} h, {len(used_cells)} coarse cells)")
+            del simh_pooled
+
         # Step 3: process each year and write to its own file immediately.
         # Each full spatial grid is ~37 GB; never hold more than one year in RAM.
         nc_enc_out = {"wind100m": {"zlib": True, "complevel": 5, "dtype": "float32", "_FillValue": -9999.0}}
@@ -826,10 +926,19 @@ def main(overrides: dict = None):
                 wind_corrected_valid = apply_coarse_cell_group_scaling(
                     obs_valid=obs_valid, simp_valid=simp_valid, nn_idx=nn_idx
                 )
+            elif downscaling_method == "pooled_percentile_qdm":
+                simp_da = _drop_feb29(simp_raw["wind100m"])
+                simp_cells = simp_da.values.reshape(len(simp_da.time), -1)[:, used_cells]
+                corrected = apply_pooled_percentile_qdm(
+                    obs_px=obs_valid.values, simh_cells=simh_cells, simp_cells=simp_cells,
+                    cell_of_pixel=cell_of_pixel, n_percentiles=proc.get("n_percentiles", 99),
+                )
+                wind_corrected_valid = xr.DataArray(corrected, dims=["time", "pixel"])
             else:
                 raise ValueError(f"Unknown downscaling_method: '{downscaling_method}'. "
                                  "Use 'delta_method', 'quantile_delta_mapping', "
-                                 "'signal_preserving_qdm', or 'coarse_cell_group_scaling'.")
+                                 "'signal_preserving_qdm', 'coarse_cell_group_scaling', "
+                                 "or 'pooled_percentile_qdm'.")
 
             if wind_corrected_valid is not None:
                 n_time = len(simp_valid.time)
