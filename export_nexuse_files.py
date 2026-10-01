@@ -230,7 +230,7 @@ def _build_year_config(
 
     df_costs = _calculate_annualized_costs(df_inv, df_ann, currency_conversion)
     df_fom = df_fom.copy()
-    df_fom["percentage_per_annualizedCosts"] = df_fom["percentage_per_annualizedCosts"].fillna(0)
+    df_fom["percentage_per_investmentCost"] = df_fom["percentage_per_investmentCost"].fillna(0)
     df_fom["annualized_costs [EUR/kW/Year]"] = df_fom["annualized_costs [EUR/kW/Year]"].fillna(0)
 
     lookup_value = ic_lookup or technology
@@ -254,7 +254,7 @@ def _build_year_config(
             fom_cost = 0.0
         else:
             fom_r = fom_row.iloc[0]
-            pct = float(fom_r["percentage_per_annualizedCosts"])
+            pct = float(fom_r["percentage_per_investmentCost"])
             ann_fom = float(fom_r["annualized_costs [EUR/kW/Year]"])
             if ann_fom > 0:
                 fom_cost = ann_fom * 1000
