@@ -62,20 +62,18 @@ class TestAggregateByNodeCfBin:
         assert group["E_ann"] == pytest.approx(0.3 * 8760 * 2 * TURBINE_MW / 1000)  # GWh
         np.testing.assert_allclose(group["hourly_profile"], 0.3)
 
-    def test_turbines_without_node_or_bin_are_left_out(self, processor):
+    @pytest.mark.parametrize("node_id, cf_bin", [(None, "cat2"), ("N1", np.nan)])
+    def test_turbine_without_node_or_bin_raises(self, processor, node_id, cf_bin):
         # Arrange
-        records = [self._record("N1", 0.2), self._record(None, 0.4), self._record("N1", 0.6)]
-        cf_bins = pd.Categorical(["cat2", "cat2", np.nan])
+        records = [self._record("N1", 0.2), self._record(node_id, 0.4)]
+        cf_bins = pd.Categorical(["cat2", cf_bin])
 
-        # Act
-        result = processor._aggregate_by_node_cf_bin(records, cf_bins)
-
-        # Assert
-        assert list(result) == [("N1", "cat2")]
-        assert result[("N1", "cat2")]["N"] == 1
+        # Act & Assert
+        with pytest.raises(ValueError):
+            processor._aggregate_by_node_cf_bin(records, cf_bins)
 
     def test_one_all_nan_turbine_makes_the_group_profile_nan(self, processor):
-        # Arrange: documents the current behaviour behind review point S4.1
+        # Arrange: documents the averaging only; _extract_year_profiles raises on such a turbine first
         records = [self._record("N1", 0.2), self._record("N1", np.nan)]
         cf_bins = pd.Categorical(["cat2", "cat2"])
 

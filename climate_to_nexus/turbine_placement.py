@@ -447,14 +447,13 @@ class WindTurbinePlacement:
         for tif_file in tif_files:
             mask_name = tif_file.stem
             gdf_placed, df_summary = self._process_mask(mask_name, str(tif_file))
-            if gdf_placed is not None:
-                self.all_gdfs.append(gdf_placed)
-                self.all_summaries.append(df_summary)
-                self._save_geojson(mask_name, rcp, gdf_placed)
+            self.all_gdfs.append(gdf_placed)
+            self.all_summaries.append(df_summary)
+            self._save_geojson(mask_name, rcp, gdf_placed)
 
     def _process_mask(
         self, mask_name: str, mask_path: str
-    ) -> Tuple[Optional[gpd.GeoDataFrame], Optional[pd.DataFrame]]:
+    ) -> Tuple[gpd.GeoDataFrame, pd.DataFrame]:
         """Load one mask, place turbines, assign municipalities, return results."""
         logging.info("\n" + "=" * 70)
         logging.info(f"Processing mask: {mask_name}")
@@ -464,13 +463,11 @@ class WindTurbinePlacement:
         grid_cells, cf_values = self._extract_valid_cells(mask_da)
 
         if len(grid_cells) == 0:
-            logging.warning(f"No valid cells for {mask_name}")
-            return None, None
+            raise ValueError(f"Mask {mask_name} has no cell with CF data inside the mask")
 
         placed = self._place_and_report(grid_cells, cf_values, mask_name)
         if not placed:
-            logging.warning(f"No turbines placed for {mask_name}")
-            return None, None
+            raise ValueError(f"No turbines placed for mask {mask_name}")
 
         gdf_placed = self._build_placement_gdf(placed)
         gdf_placed, df_summary = self._validate_placement(gdf_placed, mask_name)

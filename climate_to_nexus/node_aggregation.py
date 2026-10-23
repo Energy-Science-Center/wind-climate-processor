@@ -169,13 +169,9 @@ class NodeDictClimate:
 
         # GeoJSONs from the combined placement folder
         folder_placement = Path(self.config.paths.turbine_placement_geojson_dir) / COMBINED_PLACEMENT_NAME
-        if not folder_placement.exists():
-            logging.warning(f"Combined placement folder not found: {folder_placement}")
-            return
         geojson_files = sorted(folder_placement.glob("*.geojson"))
         if not geojson_files:
-            logging.warning(f"No GeoJSON files found in {folder_placement}")
-            return
+            raise FileNotFoundError(f"No turbine placement GeoJSON files found in {folder_placement}")
 
         allowed_masks = self.config.processing.placement_masks
         if allowed_masks:
@@ -193,9 +189,9 @@ class NodeDictClimate:
         available_years = set(da["time"].dt.year.values)
         skipped = {nexus_year: climate_year for nexus_year, climate_year in year_map.items() if climate_year not in available_years}
         if skipped:
-            logging.warning(
-                f"Skipping nexus years {list(skipped.keys())} — "
-                f"source years {list(skipped.values())} not found in dataset"
+            raise ValueError(
+                f"Climate years {list(skipped.values())} (Nexus-E years {list(skipped.keys())}) "
+                f"are not in the capacity factor data of {rcp}"
             )
         year_map = {nexus_year: climate_year for nexus_year, climate_year in year_map.items() if climate_year in available_years}
         logging.info(f"Years to process: {year_map}")
@@ -440,6 +436,7 @@ class NodeDictClimate:
                     f"    turbine_id={t['turbine_id']}  node_id={t['node_id']}  "
                     f"cell_flat_idx={t['cell_idx']}"
                 )
+            raise ValueError(f"{len(nan_turbines)} turbine(s) have no capacity factor data in {climate_year}")
 
         logging.info(f"Extracted {len(records)} turbine profiles for climate year {climate_year}")
         return records
@@ -460,13 +457,25 @@ class NodeDictClimate:
             {(node_id, cf_bin): {N, P, CF_mean, E_ann, hourly_profile}}
         """
         grouped: Dict[tuple, List[np.ndarray]] = defaultdict(list)
+        n_without_node = 0
+        n_without_bin = 0
 
         for i, record in enumerate(turbine_records):
             cf_bin  = cf_bins[i]
             node_id = record.get("node_id")
-            if pd.isna(cf_bin) or node_id is None or (isinstance(node_id, float) and np.isnan(node_id)):
+            if node_id is None or (isinstance(node_id, float) and np.isnan(node_id)):
+                n_without_node += 1
+                continue
+            if pd.isna(cf_bin):
+                n_without_bin += 1
                 continue
             grouped[(str(node_id), str(cf_bin))].append(record["profile"])
+
+        if n_without_node or n_without_bin:
+            raise ValueError(
+                f"{n_without_node} of {len(turbine_records)} turbines have no node and {n_without_bin} have no "
+                f"CF bin (mean CF missing or outside {self.cf_bin_edges[0]}-{self.cf_bin_edges[-1]})"
+            )
 
         result = {}
         for (node_id, cf_bin), profiles in grouped.items():
