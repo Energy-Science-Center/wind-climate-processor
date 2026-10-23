@@ -31,20 +31,12 @@ import rioxarray
 import xarray as xr
 from rasterio.enums import Resampling
 
+from climate_to_nexus.config import PipelineConfig
 from climate_to_nexus.constants import WINDTOPO_MEAN_TIF_FILE_NAME, WINDTOPO_NC_FILE_NAME
 
 # =============================================================================
 # Step 1 – TIF files → NC
 # =============================================================================
-
-def _deep_merge(base: dict, overrides: dict) -> dict:
-    for k, v in overrides.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
-            _deep_merge(base[k], v)
-        else:
-            base[k] = v
-    return base
-
 
 def _read_one_tif(tif_path: str) -> xr.DataArray:
     """
@@ -143,23 +135,12 @@ def nc_mean_to_tif(nc_path: str, out_tif: str) -> None:
 # Main
 # =============================================================================
 
-def main(overrides: dict = None) -> None:
-    cfg = {}
-    if overrides:
-        _deep_merge(cfg, overrides)
+def main(config: PipelineConfig) -> None:
+    """Write the WindTopo NetCDF and its temporal mean TIF; skipped if the NetCDF exists."""
+    test_mode = not config.processing.windtopo_full_year
 
-    log_level = cfg.get("module", {}).get("log_level", "INFO")
-    logging.basicConfig(
-        level=getattr(logging, log_level),
-        format="%(asctime)s - %(levelname)s - %(message)s",
-    )
-
-    proc = cfg.get("processing", {})
-    test_mode = not proc.get("windtopo_full_year", proc.get("full_year", True))
-
-    paths = cfg.get("paths", {})
-    tif_dir = Path(paths["wind_historical_tif_dir"])
-    nc_dir  = Path(paths["wind_historical_nc_dir"])
+    tif_dir = config.paths.wind_historical_tif_dir
+    nc_dir  = config.paths.wind_historical_nc_dir
     suffix  = "_test" if test_mode else ""
     out_nc  = nc_dir / WINDTOPO_NC_FILE_NAME.replace(".nc", f"{suffix}.nc")
     out_tif = nc_dir / WINDTOPO_MEAN_TIF_FILE_NAME.replace(".tif", f"{suffix}.tif")
@@ -186,7 +167,3 @@ def main(overrides: dict = None) -> None:
     logging.info(f"  NC  : {out_nc}")
     logging.info(f"  TIF : {out_tif}")
     logging.info("=" * 60)
-
-
-if __name__ == "__main__":
-    main()

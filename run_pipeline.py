@@ -29,6 +29,9 @@ log = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = Path(__file__).parent / "modules_playlist" / "run_pipeline.toml"
 
+# Stages whose main() takes the PipelineConfig; the others still read get_legacy_overrides().
+STAGES_TAKING_CONFIG = {"observations"}
+
 # A stage is skipped (and counted as failed) when its prerequisite failed in this run.
 STAGE_PREREQUISITES = {
     "downscaling":       "observations",
@@ -91,14 +94,14 @@ def get_legacy_overrides(config: PipelineConfig) -> dict:
     }
 
 
-def run_step(name: str, fn: Callable[..., None], overrides: dict) -> bool:
+def run_step(name: str, fn: Callable[[], None]) -> bool:
     """Run one pipeline step. Returns True on success, False on failure."""
     log.info("")
     log.info("=" * 70)
     log.info(f"STEP START: {name}")
     log.info("=" * 70)
     try:
-        fn(overrides=overrides)
+        fn()
     except Exception as e:
         log.error("=" * 70)
         log.error(f"STEP FAILED: {name}")
@@ -152,7 +155,8 @@ if __name__ == "__main__":
         if prerequisite in failed_steps:
             log.error(f"Skipping {name} — prerequisite '{prerequisite}' failed")
             failed_steps.append(name)
-        elif not run_step(name, stage_main, overrides):
+        elif not run_step(name, (lambda stage=stage_main: stage(config)) if name in STAGES_TAKING_CONFIG
+                          else (lambda stage=stage_main: stage(overrides=overrides))):
             failed_steps.append(name)
 
     log.info("")
