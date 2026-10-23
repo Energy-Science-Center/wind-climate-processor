@@ -10,12 +10,6 @@ Outputs written to: data/2_intermediate_files/wind/downscaling_validation/
 Diagnostics produced:
   wind_means_diagnostic_{rcp}_{year}.nc
       Temporal means of simp / bias-corrected / obs for each pixel.
-      mean_simp == mean_corrected should hold for signal_preserving_qdm;
-      divergence reveals reference-year sampling artefacts in other methods.
-
-  wind_coarse_cell_means_{rcp}_{year}.tif  [coarse_cell_group_scaling only]
-      Per-coarse-cell aggregate mean at 11 km resolution.  By construction
-      equals mean(simp) for that cell — use to verify spatial alignment.
 
   wind_speed_100m_downscaled_{rcp}_{year}_annual_mean.tif
       Annual mean of the bias-corrected output at 265 m resolution.
@@ -115,38 +109,6 @@ def _save_means_diagnostic(
 
 
 # =============================================================================
-# Diagnostic 2 — coarse-cell means TIF (coarse_cell_group_scaling only)
-# =============================================================================
-
-def _save_coarse_cell_means(
-    corrected_valid: xr.DataArray,
-    nn_idx: np.ndarray,
-    sim_lats_2d: np.ndarray,
-    wind_ref: xr.Dataset,
-    rcp: str,
-    year: int,
-    out_dir: str,
-) -> None:
-    sim_shape = sim_lats_2d.shape
-    coarse_grid = np.full(sim_shape, np.nan, dtype=np.float32)
-    for cell_idx in np.unique(nn_idx):
-        group = np.where(nn_idx == cell_idx)[0]
-        r, c = np.unravel_index(cell_idx, sim_shape)
-        coarse_grid[r, c] = corrected_valid.values[:, group].mean()
-
-    da = xr.DataArray(
-        coarse_grid, dims=["y", "x"],
-        coords={"y": wind_ref.lat.values, "x": wind_ref.lon.values},
-        attrs={"description": f"Coarse-cell aggregate mean wind speed (100m), {rcp} {year}",
-               "units": "m/s"},
-    )
-    da = da.rio.set_spatial_dims(x_dim="x", y_dim="y").rio.write_crs("EPSG:4326")
-    path = os.path.join(out_dir, f"wind_coarse_cell_means_{rcp}_{year}.tif")
-    da.rio.to_raster(path)
-    log.info(f"Saved coarse-cell means GeoTIFF: {path}")
-
-
-# =============================================================================
 # Diagnostic 3 — annual mean TIF + resampled + stats + histogram
 # =============================================================================
 
@@ -224,7 +186,6 @@ def main(overrides: dict = None) -> None:
     scenarios = proc.get("scenarios") or [proc.get("rcp", "rcp85")]
     year_map = config.get("year_map", {})
     target_years_default = proc.get("target_years", [2030])
-    downscaling_method = proc.get("downscaling_method", "delta_method")
 
     wind_downscaled_dir = paths.get("wind_downscaled_dir", "data/1_inputs/climate_wind/downscaled_data")
     wind_historical_nc_dir = paths.get("wind_historical_nc_dir", "data/1_inputs/climate_wind/historical_1h_265m")
@@ -309,11 +270,6 @@ def main(overrides: dict = None) -> None:
                 obs_valid, simp_valid, corrected_valid,
                 obs_da, row_idx, col_idx, rcp, year, out_dir,
             )
-
-            if downscaling_method == "coarse_cell_group_scaling":
-                _save_coarse_cell_means(
-                    corrected_valid, nn_idx, sim_lats_2d, wind_ref, rcp, year, out_dir,
-                )
 
             _save_annual_mean_diagnostics(downscaled_nc, ref_tif, rcp, year, out_dir)
 
