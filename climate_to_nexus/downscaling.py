@@ -6,6 +6,7 @@ import os
 import logging
 from scipy import interpolate
 
+from climate_to_nexus.config import PipelineConfig
 from climate_to_nexus.constants import (
     CLIMATE_3H_FILE_NAME,
     DOWNSCALED_FILE_NAME,
@@ -25,18 +26,7 @@ def _drop_feb29(da: xr.DataArray) -> xr.DataArray:
     return da.sel(time=mask)
 
 
-def _deep_merge(base: dict, overrides: dict) -> dict:
-    for k, v in overrides.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
-            _deep_merge(base[k], v)
-        else:
-            base[k] = v
-    return base
-
-
-
-
-def get_simulated_wind_data(rcp, years_target, climate_3h_11km_dir):
+def get_simulated_wind_data(rcp, climate_years, climate_3h_11km_dir):
     """Return the 3-hourly wind100m of the climate model for the given years of one RCP, concatenated."""
     # Load datasets
     file_100 = os.path.join(climate_3h_11km_dir, CLIMATE_3H_FILE_NAME.format(rcp=rcp))
@@ -44,7 +34,7 @@ def get_simulated_wind_data(rcp, years_target, climate_3h_11km_dir):
     ds_100 = xr.open_dataset(file_100)
 
     wind100m_target_list = []
-    for year in years_target:
+    for year in climate_years:
         wind100m_year = ds_100["wind100m"].sel(time=ds_100.time.dt.year == year, method="nearest")
         wind100m_target_list.append(wind100m_year)
 
@@ -186,44 +176,23 @@ def apply_pooled_percentile_qdm(obs_px, simh_cells, simp_cells, cell_of_pixel, n
     return out
 
 
-def main(overrides: dict = None):
+def main(config: PipelineConfig) -> None:
     """
     Bias-correct climate wind speeds against historical observations with pooled_percentile_qdm
-    (QDM on percentiles, simh pooled over simh_years of the same RCP) and write one NetCDF per year.
-    The other methods are in experiments/downscaling_methods.py.
+    (QDM on percentiles, simh pooled over the reference years of the same RCP) and write one NetCDF
+    per climate year. The other methods are in experiments/downscaling_methods.py.
     """
-    config = {}
-    if overrides:
-        _deep_merge(config, overrides)
-
-    proc = config.get("processing", {})
-    paths = config.get("paths", {})
-    # Accept either pipeline-style 'scenarios' list or standalone 'rcp' string
-    scenarios = proc.get("scenarios") or [proc.get("rcp", "rcp85")]
-    target_years_default = proc.get("target_years", [2030])
-    year_map = config.get("year_map", {})  # {rcp: {nexus_year: source_year}} from pipeline TOML
-    downscaling_method = proc.get("downscaling_method", "delta_method")
-    if downscaling_method != "pooled_percentile_qdm":
-        raise ValueError(f"Unknown downscaling_method '{downscaling_method}'; the pipeline supports "
-                         "'pooled_percentile_qdm' (the other methods are in experiments/downscaling_methods.py)")
-
-    climate_3h_11km_dir = paths.get("climate_3h_11km_dir", "data/1_inputs/climate_wind/wind_speed_3h_11km")
-    wind_historical_nc_dir = paths.get("wind_historical_nc_dir", "data/1_inputs/climate_wind/historical_high_temporal_spatial_resolution")
+    climate_3h_11km_dir = config.paths.climate_3h_11km_dir
+    wind_historical_nc_dir = config.paths.wind_historical_nc_dir
     wind_historical_nc_path = os.path.join(wind_historical_nc_dir, WINDTOPO_NC_FILE_NAME)
-    wind_downscaled_dir = paths.get("wind_downscaled_dir", "data/1_inputs/climate_wind/downscaled_data")
+    wind_downscaled_dir = config.paths.wind_downscaled_dir
 
     os.makedirs(wind_historical_nc_dir, exist_ok=True)
     os.makedirs(wind_downscaled_dir, exist_ok=True)
 
-    for rcp in scenarios:
-        # Derive target years: prefer year_map[rcp] values (pipeline mode), else fall back to
-        # the flat target_years list (standalone mode).
-        if rcp in year_map:
-            target_years = sorted(set(year_map[rcp].values()))
-            logging.info(f"Downscaling: scenario={rcp}, years={target_years} (from year_map)")
-        else:
-            target_years = target_years_default
-            logging.info(f"Downscaling: scenario={rcp}, years={target_years}")
+    for rcp in config.processing.rcps:
+        climate_years = sorted(set(config.year_map[rcp].values()))
+        logging.info(f"Downscaling: rcp={rcp}, climate years={climate_years} (from year_map)")
 
         nc_enc = {"zlib": True, "complevel": 5, "dtype": "float32", "_FillValue": -9999.0}
 
@@ -231,12 +200,12 @@ def main(overrides: dict = None):
         targets_path = os.path.join(wind_historical_nc_dir, MODEL_TARGET_HOURLY_FILE_NAME.format(rcp=rcp))
 
         # Also regenerate if the existing targets file is missing any of the requested years
-        # (e.g. a previous run used different target_years)
+        # (e.g. a previous run used a different year_map)
         targets_missing_years = False
         if os.path.exists(targets_path):
             with xr.open_dataset(targets_path) as _ds:
                 years_in_file = set(_ds.time.dt.year.values)
-            missing = [y for y in target_years if y not in years_in_file]
+            missing = [y for y in climate_years if y not in years_in_file]
             if missing:
                 logging.warning(
                     f"{targets_path} exists but is missing years {missing} — will regenerate."
@@ -245,14 +214,14 @@ def main(overrides: dict = None):
 
         if not os.path.exists(targets_path) or targets_missing_years:
             print(f"Intermediate files not found — running Steps A+B for {rcp}...")
-            wind_targets_raw = get_simulated_wind_data(rcp, target_years, climate_3h_11km_dir)
+            wind_targets_raw = get_simulated_wind_data(rcp, climate_years, climate_3h_11km_dir)
 
-            print(f"Interpolating target years {target_years} to hourly...")
+            print(f"Interpolating target years {climate_years} to hourly...")
             wind_targets_hourly_list = []
-            for year in target_years:
-                print(f"  Interpolating year {year}...")
-                wind_target = wind_targets_raw.sel(time=wind_targets_raw.time.dt.year == year)
-                wind_targets_hourly_list.append(interpolate_to_hourly(wind_target, year))
+            for climate_year in climate_years:
+                print(f"  Interpolating year {climate_year}...")
+                wind_target = wind_targets_raw.sel(time=wind_targets_raw.time.dt.year == climate_year)
+                wind_targets_hourly_list.append(interpolate_to_hourly(wind_target, climate_year))
             wind_targets_hourly = xr.concat(wind_targets_hourly_list, dim="time")
             wind_targets_hourly.to_netcdf(targets_path, encoding={"wind100m": nc_enc})
             print(f"Saved: {targets_path}")
@@ -344,8 +313,7 @@ def main(overrides: dict = None):
 
         # pooled_percentile_qdm works per coarse cell: keep only the cells that own valid pixels.
         used_cells, cell_of_pixel = np.unique(nn_idx, return_inverse=True)
-        simh_years = proc["simh_years"]
-        simh_pooled, simh_years_used = build_pooled_simh(rcp, simh_years, climate_3h_11km_dir)
+        simh_pooled, simh_years_used = build_pooled_simh(rcp, config.processing.reference_years, climate_3h_11km_dir)
         simh_cells = simh_pooled.values.reshape(len(simh_pooled.time), -1)[:, used_cells]
         logging.info(f"Pooled simh for {rcp}: years {simh_years_used} "
                      f"({len(simh_pooled.time)} h, {len(used_cells)} coarse cells)")
@@ -356,17 +324,17 @@ def main(overrides: dict = None):
         nc_enc_out = {"wind100m": {"zlib": True, "complevel": 5, "dtype": "float32", "_FillValue": -9999.0}}
         years_written = []
 
-        for year in target_years:
-            print(f"\nProcessing year {year}...")
-            simp_raw = wind_targets.sel(time=wind_targets.time.dt.year == year)
+        for climate_year in climate_years:
+            print(f"\nProcessing year {climate_year}...")
+            simp_raw = wind_targets.sel(time=wind_targets.time.dt.year == climate_year)
             simp_valid = _remap_to_valid(simp_raw["wind100m"])
 
-            print(f"Applying {downscaling_method}...")
+            print("Applying pooled_percentile_qdm...")
             simp_da = _drop_feb29(simp_raw["wind100m"])
             simp_cells = simp_da.values.reshape(len(simp_da.time), -1)[:, used_cells]
             corrected = apply_pooled_percentile_qdm(
                 obs_px=obs_valid.values, simh_cells=simh_cells, simp_cells=simp_cells,
-                cell_of_pixel=cell_of_pixel, n_percentiles=proc.get("n_percentiles", 99),
+                cell_of_pixel=cell_of_pixel, n_percentiles=config.processing.n_percentiles,
             )
             wind_corrected_valid = xr.DataArray(corrected, dims=["time", "pixel"])
 
@@ -385,9 +353,9 @@ def main(overrides: dict = None):
             print(f"Bias correction successful! shape={wind_corrected.shape}, "
                   f"range={np.nanmin(valid_vals):.2f}–{np.nanmax(valid_vals):.2f}")
 
-            out_path = os.path.join(wind_downscaled_dir, DOWNSCALED_FILE_NAME.format(rcp=rcp, climate_year=year))
+            out_path = os.path.join(wind_downscaled_dir, DOWNSCALED_FILE_NAME.format(rcp=rcp, climate_year=climate_year))
             wind_corrected.to_dataset(name="wind100m").to_netcdf(out_path, encoding=nc_enc_out)
-            years_written.append(year)
+            years_written.append(climate_year)
             print(f"Saved: {out_path}")
 
             del full_vals, wind_corrected  # free ~37 GB before next year
@@ -396,7 +364,3 @@ def main(overrides: dict = None):
             print(f"\nSaved {len(years_written)} year(s) for {rcp}: {years_written}")
         else:
             print(f"No years corrected successfully for {rcp} — nothing saved.")
-
-
-if __name__ == "__main__":
-    main()

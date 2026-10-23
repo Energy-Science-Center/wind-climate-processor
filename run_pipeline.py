@@ -30,7 +30,7 @@ log = logging.getLogger(__name__)
 DEFAULT_CONFIG_PATH = Path(__file__).parent / "modules_playlist" / "run_pipeline.toml"
 
 # Stages whose main() takes the PipelineConfig; the others still read get_legacy_overrides().
-STAGES_TAKING_CONFIG = {"observations"}
+STAGES_TAKING_CONFIG = {"observations", "downscaling"}
 
 # A stage is skipped (and counted as failed) when its prerequisite failed in this run.
 STAGE_PREREQUISITES = {
