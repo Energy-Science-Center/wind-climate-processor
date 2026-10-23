@@ -13,7 +13,6 @@ from climate_to_nexus.constants import (
     DOWNSCALED_FILE_NAME,
 )
 from climate_to_nexus.power_curves import (
-    CH_TURBINES,
     compute_smooth_power_curve,
     compute_wind_power,
 )
@@ -47,12 +46,10 @@ def main(config: PipelineConfig) -> None:
     print(f"Dask: {dask_workers} workers × {dask_threads} threads = {dask_workers * dask_threads} total threads")
 
     time_start = time.time()
-    print("Computing smoothed power curves...")
-    power_curves_smoothed = {
-        turbine: compute_smooth_power_curve(turbine) for turbine in CH_TURBINES
-    }
+    print("Computing the smoothed power curve...")
 
     turbine_type = config.processing.turbine_type
+    power_curve_smoothed = compute_smooth_power_curve(turbine_type)
     var_name = turbine_type.replace("/", "_")
     wind_capacity_factor_dir.mkdir(parents=True, exist_ok=True)
 
@@ -105,7 +102,7 @@ def main(config: PipelineConfig) -> None:
             with ProgressBar(dt=60):
                 da_power_valid = compute_wind_power(
                     da_wind_valid,
-                    power_curves_smoothed[turbine_type][var_name],
+                    power_curve_smoothed[var_name],
                     var_name,
                     step=0.01,
                     parallelized=True,

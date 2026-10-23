@@ -1,4 +1,3 @@
-from ast import literal_eval
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -7,7 +6,40 @@ import windpowerlib.power_curves as pc
 from windpowerlib.data import store_turbine_data_from_oedb
 import xarray as xr
 
-CH_TURBINES = ["E-82/2300", "E-92/2350", "E-141/4200", "V90/2000", "V112/3300"]
+# Power curves (W) and nominal powers of the Swiss turbine types, copied from the OpenEnergy
+# database turbine library through windpowerlib 0.2.2 on 2026-10-23. Stored here so that results do
+# not change when the online library changes and runs need no internet access.
+POWER_CURVE_DATA_DIR = Path(__file__).parent / "power_curve_data"
+POWER_CURVES_FILE = POWER_CURVE_DATA_DIR / "power_curves.csv"
+NOMINAL_POWER_FILE = POWER_CURVE_DATA_DIR / "nominal_power.csv"
+WATTS_PER_MEGAWATT = 1e6
+
+
+def read_power_curve(turbine_type: str) -> pd.DataFrame:
+    """Return the stored power curve of one turbine type: columns wind_speed_ms and power_w."""
+    curves = pd.read_csv(POWER_CURVES_FILE)
+    curve = curves[curves["turbine_type"] == turbine_type]
+    if curve.empty:
+        raise ValueError(f"No power curve stored for turbine type '{turbine_type}'. "
+                         f"Available: {sorted(curves['turbine_type'].unique())}")
+    return curve[["wind_speed_ms", "power_w"]].reset_index(drop=True)
+
+
+def read_nominal_power_mw(turbine_type: str) -> float:
+    """Return the stored nominal power of one turbine type (MW)."""
+    nominal = pd.read_csv(NOMINAL_POWER_FILE)
+    row = nominal[nominal["turbine_type"] == turbine_type]
+    if row.empty:
+        raise ValueError(f"No nominal power stored for turbine type '{turbine_type}'")
+    return float(row["nominal_power_w"].iloc[0]) / WATTS_PER_MEGAWATT
+
+
+def check_turbine_capacity(turbine_type: str, turbine_capacity_mw: float) -> None:
+    """Raise if turbine_capacity_mw differs from the nominal power of turbine_type."""
+    nominal_mw = read_nominal_power_mw(turbine_type)
+    if abs(nominal_mw - turbine_capacity_mw) > 1e-9:
+        raise ValueError(f"turbine_capacity_mw = {turbine_capacity_mw} MW does not match the nominal power "
+                         f"{nominal_mw} MW of turbine_type '{turbine_type}'")
 
 
 def cubic_spline_interpol(power: pd.DataFrame) -> pd.DataFrame:
@@ -109,9 +141,8 @@ def get_turbine_data():
 def compute_smooth_power_curve(turbine_type: str) -> pd.DataFrame:
     """
     Compute a smoothed power curve for a given turbine type.
-    This function retrieves turbine data, extracts the power curve for the specified
-    turbine type, normalizes it, and applies smoothing using a turbulence intensity
-    method. The smoothed power curve is then interpolated using cubic spline interpolation.
+    This function reads the stored power curve of the turbine type (see read_power_curve),
+    normalizes it, and applies smoothing using a turbulence intensity method. The smoothed power curve is then interpolated using cubic spline interpolation.
 
     Parameters
     ----------
@@ -127,7 +158,7 @@ def compute_smooth_power_curve(turbine_type: str) -> pd.DataFrame:
     Raises
     ------
     ValueError
-        If the power curve for the specified turbine type is not available.
+        If no power curve is stored for the turbine type.
 
     Notes
     -----
@@ -139,21 +170,12 @@ def compute_smooth_power_curve(turbine_type: str) -> pd.DataFrame:
     Knorr, K. (2016). "Wind Turbine Power Curve Modeling and Analysis."
     """
 
-    df_turbine = store_turbine_data_from_oedb()
-    power_curve = df_turbine.loc[df_turbine["turbine_type"] == turbine_type].iloc[0]
-    if not power_curve.has_power_curve:
-        raise ValueError(f"Power curve for turbine type {turbine_type} not available.")
-    power_curve["power_curve_wind_speeds"] = np.array(
-        literal_eval(power_curve["power_curve_wind_speeds"])
-    )
-    power_curve["power_curve_values"] = np.array(
-        literal_eval(power_curve["power_curve_values"])
-    )
-
-    power_curve.power_curve_values /= power_curve.power_curve_values.max()
+    power_curve = read_power_curve(turbine_type)
+    wind_speeds = power_curve["wind_speed_ms"].to_numpy()
+    normalised_power = power_curve["power_w"].to_numpy() / power_curve["power_w"].max()
     power_curve_smoothed = pc.smooth_power_curve(
-        pd.Series(power_curve.power_curve_wind_speeds),
-        pd.Series(power_curve.power_curve_values),
+        pd.Series(wind_speeds),
+        pd.Series(normalised_power),
         standard_deviation_method="turbulence_intensity",
         turbulence_intensity=0.1246,  # turbulence intensity taken from eq. 3-13 in Knorr (2016)
     )

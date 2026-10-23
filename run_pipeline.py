@@ -18,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from climate_to_nexus.config import PipelineConfig, read_config
+from climate_to_nexus.power_curves import check_turbine_capacity
 
 logging.basicConfig(
     level=logging.INFO,
@@ -101,6 +102,7 @@ if __name__ == "__main__":
     log.info(f"Config: {args.config}")
 
     config = get_single_mask_config(read_config(args.config))
+    check_turbine_capacity(config.processing.turbine_type, config.processing.turbine_capacity_mw)
 
     # In pipeline order; the names are the [run] flags.
     stages = {

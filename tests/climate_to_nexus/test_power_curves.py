@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-from climate_to_nexus.power_curves import compute_wind_power
+from climate_to_nexus.power_curves import check_turbine_capacity, compute_wind_power, read_power_curve
 
 # Synthetic normalised power curve on the 0.01 m/s grid: 0 at 3 m/s, linear to 1 at 13 m/s, 1 up to 25 m/s
 WIND_SPEEDS = np.round(np.arange(3.0, 25.0 + 0.001, 0.01), 2)
@@ -46,3 +46,29 @@ class TestComputeWindPower:
 
         # Assert
         assert np.isnan(result[0])
+
+
+class TestReadPowerCurve:
+    def test_stored_curve_of_the_e92_rises_to_its_nominal_power(self):
+        # Act
+        curve = read_power_curve("E-92/2350")
+
+        # Assert: Enercon E-92, 2.35 MW
+        assert curve["power_w"].max() == 2_350_000
+        assert curve["wind_speed_ms"].is_monotonic_increasing
+
+    def test_unknown_turbine_type_raises(self):
+        # Act & Assert
+        with pytest.raises(ValueError):
+            read_power_curve("any_unknown_turbine")
+
+
+class TestCheckTurbineCapacity:
+    def test_matching_capacity_passes(self):
+        # Act & Assert: no exception
+        check_turbine_capacity("E-92/2350", 2.35)
+
+    def test_capacity_of_another_turbine_raises(self):
+        # Act & Assert: 2.35 MW is the E-92, not the V112 (3.3 MW)
+        with pytest.raises(ValueError):
+            check_turbine_capacity("V112/3300", 2.35)
