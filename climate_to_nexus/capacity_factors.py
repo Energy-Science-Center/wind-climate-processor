@@ -7,6 +7,11 @@ import dask
 import xarray as xr
 from dask.diagnostics import ProgressBar
 
+from climate_to_nexus.constants import (
+    CAPACITY_FACTOR_FILE_NAME,
+    CAPACITY_FACTOR_YEAR_FILE_NAME,
+    DOWNSCALED_FILE_NAME,
+)
 from climate_to_nexus.power_curves import (
     CH_TURBINES,
     compute_smooth_power_curve,
@@ -76,7 +81,7 @@ def main(overrides: dict = None):
         if rcp in year_map:
             return sorted(set(year_map[rcp].values()))
         per_year_files = sorted(wind_downscaled_dir.glob(
-            f"wind_speed_100m_downscaled_{rcp}_*.nc"))
+            DOWNSCALED_FILE_NAME.format(rcp=rcp, climate_year="*")))
         return [int(p.stem.split("_")[-1]) for p in per_year_files]
 
     for climate_scenario in scenarios:
@@ -92,14 +97,14 @@ def main(overrides: dict = None):
         # Skip years whose per-year output file already exists.
         for year in target_years:
             per_year_path = wind_capacity_factor_dir / \
-                f"wind_power_{climate_scenario}_{year}.nc"
+                CAPACITY_FACTOR_YEAR_FILE_NAME.format(rcp=climate_scenario, climate_year=year)
 
             if per_year_path.exists():
                 print(f"  SKIP {climate_scenario} {year} — {per_year_path.name} already exists")
                 continue
 
             in_path = wind_downscaled_dir / \
-                f"wind_speed_100m_downscaled_{climate_scenario}_{year}.nc"
+                DOWNSCALED_FILE_NAME.format(rcp=climate_scenario, climate_year=year)
             if not in_path.exists():
                 print(f"  SKIP {climate_scenario} {year} — input not found: {in_path.name}")
                 continue
@@ -160,12 +165,12 @@ def main(overrides: dict = None):
         # (i.e. a new year was just added).  Uses dask streaming so all years
         # are never loaded into RAM simultaneously.
         all_per_year = sorted(wind_capacity_factor_dir.glob(
-            f"wind_power_{climate_scenario}_*.nc"))
+            CAPACITY_FACTOR_YEAR_FILE_NAME.format(rcp=climate_scenario, climate_year="*")))
         if not all_per_year:
             print(f"  No per-year output files found for {climate_scenario} — nothing to merge.")
             continue
 
-        merged_path  = wind_capacity_factor_dir / f"wind_power_{climate_scenario}.nc"
+        merged_path  = wind_capacity_factor_dir / CAPACITY_FACTOR_FILE_NAME.format(rcp=climate_scenario)
         merged_mtime = merged_path.stat().st_mtime if merged_path.exists() else 0
         needs_merge  = any(p.stat().st_mtime > merged_mtime for p in all_per_year)
 

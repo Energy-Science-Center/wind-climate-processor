@@ -48,6 +48,22 @@ from scipy.spatial import KDTree
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
+from climate_to_nexus.constants import (
+    CAPACITY_FACTOR_FILE_NAME,
+    CF_BIN_DISPLAY_LABELS,
+    CF_BIN_EDGES,
+    CF_BIN_LABELS,
+    CF_MEAN_TIF_FILE_NAME,
+    COMBINED_PLACEMENT_NAME,
+    HOURS_PER_LEAP_YEAR,
+    HOURS_PER_YEAR,
+    NODE_CSV_FILE_NAME,
+    NODE_NC_FILE_NAME,
+    NODE_NC_PREFIX,
+    TURBINE_PLACEMENT_PREFIX,
+    WINDTOPO_BOUNDS_BUFFER_DEG,
+)
+
 
 # =============================================================================
 # Configuration
@@ -156,14 +172,11 @@ class NodeDictClimate:
     def __init__(self):
         self.config = {}
 
-        cf_bins_cfg = self.config.get("cf_bins", {})
-        self.cf_bin_edges = cf_bins_cfg.get("edges", [0, 0.15, 0.2, 0.25, 0.3, 1])
-        self.cf_bin_labels = cf_bins_cfg.get("labels", ["cat5", "cat4", "cat3", "cat2", "cat1"])
-        self.cf_bin_display_labels = cf_bins_cfg.get(
-            "display_labels", ["cf < 0.15", "0.15-0.2", "0.2-0.25", "0.25-0.3", "≥ 0.3"]
-        )
+        self.cf_bin_edges = list(CF_BIN_EDGES)
+        self.cf_bin_labels = list(CF_BIN_LABELS)
+        self.cf_bin_display_labels = list(CF_BIN_DISPLAY_LABELS)
         self.n_bins = len(self.cf_bin_labels)
-        self.n_hours = 8760
+        self.n_hours = HOURS_PER_YEAR
 
         self.turbine_capacity_mw = self.config.get("processing", {}).get("turbine_capacity_MW", 2.35)
 
@@ -211,7 +224,7 @@ class NodeDictClimate:
 
         # 2. Load pre-computed mean CF TIF (produced by wind_turbine_placement.py)
         cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
-        mean_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}.tif")
+        mean_tif = os.path.join(cf_mean_dir, CF_MEAN_TIF_FILE_NAME.format(rcp=rcp))
         logging.info(f"Loading mean CF TIF: {mean_tif}")
         da_mean_tif = rxr.open_rasterio(mean_tif, masked=True).squeeze("band", drop=True)
         # Rename x/y → lon/lat for KDTree below
@@ -245,7 +258,7 @@ class NodeDictClimate:
         if allowed_masks:
             geojson_files = [
                 f for f in geojson_files
-                if f.stem.replace("turbine_placement_", "") in allowed_masks
+                if f.stem.replace(TURBINE_PLACEMENT_PREFIX, "") in allowed_masks
             ]
             logging.info(f"placement_masks filter: {len(geojson_files)} file(s) selected")
         else:
@@ -302,17 +315,17 @@ class NodeDictClimate:
                     f"available_ram_gb={self.available_ram_gb}) ..."
                 )
                 year_np = da_year.compute().values
-            if year_np.shape[0] == 8784:
+            if year_np.shape[0] == HOURS_PER_LEAP_YEAR:
                 time_idx = pd.DatetimeIndex(da_year.time.values)
                 not_feb29 = ~((time_idx.month == 2) & (time_idx.day == 29))
                 year_np = year_np[not_feb29]
-            if year_np.shape[0] != 8760:
+            if year_np.shape[0] != HOURS_PER_YEAR:
                 raise ValueError(f"Unexpected profile length {year_np.shape[0]} for year {source_year}")
             year_np_cache[source_year] = year_np
             logging.info(f"Year {source_year} loaded.")
 
         for geojson_file in geojson_files:
-            placement_name = geojson_file.stem.replace("turbine_placement_", "")
+            placement_name = geojson_file.stem.replace(TURBINE_PLACEMENT_PREFIX, "")
             logging.info("=" * 60)
             logging.info(f"Placement: {placement_name}")
 
@@ -359,7 +372,7 @@ class NodeDictClimate:
 
         # Mean CF TIF — use the per-RCP one for CF-bin assignment
         cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
-        mean_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}.tif")
+        mean_tif = os.path.join(cf_mean_dir, CF_MEAN_TIF_FILE_NAME.format(rcp=rcp))
         logging.info(f"Loading mean CF TIF for bin assignment: {mean_tif}")
         da_mean_tif = rxr.open_rasterio(mean_tif, masked=True).squeeze("band", drop=True)
         da_mean = da_mean_tif.rename({"x": "lon", "y": "lat"})
@@ -374,7 +387,7 @@ class NodeDictClimate:
         logging.info(f"KDTree built from {len(flat_lats)} CF grid cells")
 
         # GeoJSONs from the combined placement folder
-        folder_placement = Path(self.config["paths"]["turbine_placement_geojson_dir"]) / "combined"
+        folder_placement = Path(self.config["paths"]["turbine_placement_geojson_dir"]) / COMBINED_PLACEMENT_NAME
         if not folder_placement.exists():
             logging.warning(f"Combined placement folder not found: {folder_placement}")
             return
@@ -387,7 +400,7 @@ class NodeDictClimate:
         if allowed_masks:
             geojson_files = [
                 f for f in geojson_files
-                if f.stem.replace("turbine_placement_", "") in allowed_masks
+                if f.stem.replace(TURBINE_PLACEMENT_PREFIX, "") in allowed_masks
             ]
             logging.info(f"placement_masks filter: {len(geojson_files)} file(s) selected")
 
@@ -420,17 +433,17 @@ class NodeDictClimate:
             else:
                 logging.info(f"Pre-loading year {source_year} via dask ({slice_gb:.1f} GB) ...")
                 year_np = da_year.compute().values
-            if year_np.shape[0] == 8784:
+            if year_np.shape[0] == HOURS_PER_LEAP_YEAR:
                 time_idx = pd.DatetimeIndex(da_year.time.values)
                 not_feb29 = ~((time_idx.month == 2) & (time_idx.day == 29))
                 year_np = year_np[not_feb29]
-            if year_np.shape[0] != 8760:
+            if year_np.shape[0] != HOURS_PER_YEAR:
                 raise ValueError(f"Unexpected profile length {year_np.shape[0]} for year {source_year}")
             year_np_cache[source_year] = year_np
             logging.info(f"Year {source_year} loaded.")
 
         for geojson_file in geojson_files:
-            mask_name = geojson_file.stem.replace("turbine_placement_", "")
+            mask_name = geojson_file.stem.replace(TURBINE_PLACEMENT_PREFIX, "")
             logging.info("=" * 60)
             logging.info(f"Combined placement / {rcp}: {mask_name}")
 
@@ -451,7 +464,7 @@ class NodeDictClimate:
                 year_results[nexus_year] = node_cf_bin_dict
 
             # 'combined' prefix in base_name distinguishes from separate-placement NCs
-            base_name = f"combined_{mask_name}_{rcp}"
+            base_name = f"{COMBINED_PLACEMENT_NAME}_{mask_name}_{rcp}"
             self._save_node_dict_netcdf_multi_year(year_results, base_name)
             self._save_nexus_csv(year_results, base_name)
 
@@ -463,7 +476,7 @@ class NodeDictClimate:
 
     def _load_cf_aligned(self, rcp: str) -> xr.DataArray:
         """Load the capacity factor NetCDF of one RCP lazily and crop it to Switzerland."""
-        nc_path = os.path.join(self.config["paths"]["wind_capacity_factor_dir"], f"wind_power_{rcp}.nc")
+        nc_path = os.path.join(self.config["paths"]["wind_capacity_factor_dir"], CAPACITY_FACTOR_FILE_NAME.format(rcp=rcp))
         logging.info(f"Loading nc: {nc_path}")
         ds = xr.open_dataset(nc_path, chunks={})
         var_name = list(ds.data_vars)[0]
@@ -489,7 +502,7 @@ class NodeDictClimate:
         elif da.rio.crs.to_epsg() != 4326:
             da = da.rio.reproject("EPSG:4326")
         left, bottom, right, top = da.rio.bounds()
-        buf = 0.1
+        buf = WINDTOPO_BOUNDS_BUFFER_DEG
         return (bottom - buf, top + buf, left - buf, right + buf)
 
 
@@ -723,7 +736,7 @@ class NodeDictClimate:
         """
         output_dir = self.config["paths"]["node_nc_dir"]
         os.makedirs(output_dir, exist_ok=True)
-        nc_path = os.path.join(output_dir, f"node_dict_{base_name}.nc")
+        nc_path = os.path.join(output_dir, NODE_NC_FILE_NAME.format(name=base_name))
 
         cf_bin_to_idx = {label: i for i, label in enumerate(self.cf_bin_labels)}
 
@@ -816,7 +829,7 @@ class NodeDictClimate:
         """
         output_dir = self.config["paths"]["node_nc_dir"]
         os.makedirs(output_dir, exist_ok=True)
-        csv_path = os.path.join(output_dir, f"wind_nexus_{base_name}.csv")
+        csv_path = os.path.join(output_dir, NODE_CSV_FILE_NAME.format(name=base_name))
 
         hour_cols = [f"h{h + 1:04d}" for h in range(self.n_hours)]
         rows = []
@@ -852,7 +865,7 @@ class NodeDictClimate:
         output_dir = self.config["paths"]["node_nc_dir"]
         validation_dir = self.config["paths"]["node_nc_validation_dir"]
 
-        nc_files = sorted(Path(output_dir).glob("node_dict_*.nc"))
+        nc_files = sorted(Path(output_dir).glob(f"{NODE_NC_PREFIX}*.nc"))
         if not nc_files:
             logging.warning(f"No NC files found in {output_dir}")
             return
@@ -861,8 +874,8 @@ class NodeDictClimate:
             nc_files = [
                 f for f in nc_files
                 if any(
-                    f.stem.startswith(f"node_dict_{m}_")           # rcp26/rcp85 placement
-                    or f.stem.startswith(f"node_dict_combined_{m}_")  # combined placement
+                    f.stem.startswith(f"{NODE_NC_PREFIX}{m}_")           # rcp26/rcp85 placement
+                    or f.stem.startswith(f"{NODE_NC_PREFIX}{COMBINED_PLACEMENT_NAME}_{m}_")  # combined placement
                     for m in allowed_masks
                 )
             ]
@@ -875,7 +888,7 @@ class NodeDictClimate:
         bin_display = dict(zip(self.cf_bin_labels, self.cf_bin_display_labels))
 
         for nc_file in nc_files:
-            dataset_name = nc_file.stem.replace("node_dict_", "")
+            dataset_name = nc_file.stem.replace(NODE_NC_PREFIX, "")
             ds = xr.open_dataset(nc_file, decode_timedelta=False)
 
             for node_id in ds.coords["node"].values:

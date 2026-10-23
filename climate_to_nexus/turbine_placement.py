@@ -48,6 +48,18 @@ from scipy.spatial import KDTree
 from datetime import datetime
 from typing import List, Optional, Tuple
 
+from climate_to_nexus.constants import (
+    CAPACITY_FACTOR_FILE_NAME,
+    CF_BIN_DISPLAY_LABELS,
+    CF_BIN_EDGES,
+    CF_MEAN_MASK_GRID_TIF_FILE_NAME,
+    CF_MEAN_TIF_FILE_NAME,
+    COMBINED_PLACEMENT_NAME,
+    HOURS_PER_YEAR,
+    TURBINE_PLACEMENT_FILE_NAME,
+    WINDTOPO_BOUNDS_BUFFER_DEG,
+)
+
 
 # =============================================================================
 # Configuration
@@ -94,11 +106,8 @@ class WindTurbinePlacement:
         self.windtopo_valid_mask: Optional[xr.DataArray] = None
         self.all_gdfs: List[gpd.GeoDataFrame] = []
         self.all_summaries: List[pd.DataFrame] = []
-        cf_bins_cfg = self.config.get("cf_bins", {})
-        self.cf_bin_edges = cf_bins_cfg.get("edges", [0, 0.15, 0.2, 0.25, 0.3, 1])
-        self.cf_bin_display_labels = cf_bins_cfg.get(
-            "display_labels", ["cf < 0.15", "0.15-0.2", "0.2-0.25", "0.25-0.3", "≥ 0.3"]
-        )
+        self.cf_bin_edges = list(CF_BIN_EDGES)
+        self.cf_bin_display_labels = list(CF_BIN_DISPLAY_LABELS)
         logging.info("Initialized WindTurbinePlacement processor")
 
     def process(self) -> None:
@@ -141,7 +150,7 @@ class WindTurbinePlacement:
         placement on the result, and save outputs under the 'combined' label.
         """
         cf_mean_dir = Path(self.config["paths"]["climate_cf_mean_tif_dir"])
-        combined_tif = cf_mean_dir / "climate_cf_mean_combined_resampled.tif"
+        combined_tif = cf_mean_dir / CF_MEAN_MASK_GRID_TIF_FILE_NAME.format(rcp=COMBINED_PLACEMENT_NAME)
 
         if not combined_tif.exists():
             logging.info("Building combined (averaged) CF TIF ...")
@@ -167,10 +176,10 @@ class WindTurbinePlacement:
 
         self.all_gdfs = []
         self.all_summaries = []
-        self._create_output_directories("combined")
+        self._create_output_directories(COMBINED_PLACEMENT_NAME)
         self.wind_raster = self._load_wind_raster(str(combined_tif))
-        self._process_all_masks("combined")
-        self._save_combined_validation("combined")
+        self._process_all_masks(COMBINED_PLACEMENT_NAME)
+        self._save_combined_validation(COMBINED_PLACEMENT_NAME)
 
     # =========================================================================
     # Setup
@@ -243,7 +252,7 @@ class WindTurbinePlacement:
             da = da.rio.reproject("EPSG:4326")
         left, bottom, right, top = da.rio.bounds()
 
-        buf = 0.1
+        buf = WINDTOPO_BOUNDS_BUFFER_DEG
         bounds = (bottom - buf, top + buf, left - buf, right + buf)
         logging.info(
             f"WindTopo bounds (buffered): lat=[{bounds[0]:.3f}, {bounds[1]:.3f}]"
@@ -272,7 +281,7 @@ class WindTurbinePlacement:
         Load climate capacity factor NC for *rcp*, crop to Switzerland,
         compute temporal mean, and save as a GeoTIFF.
         """
-        nc_path = os.path.join(self.config["paths"]["wind_capacity_factor_dir"], f"wind_power_{rcp}.nc")
+        nc_path = os.path.join(self.config["paths"]["wind_capacity_factor_dir"], CAPACITY_FACTOR_FILE_NAME.format(rcp=rcp))
 
         logging.info(f"[compute_climate_cf_mean_tif] rcp={rcp}")
         logging.info(f"  output: {out_tif_path}")
@@ -328,7 +337,7 @@ class WindTurbinePlacement:
     def _get_or_prepare_resampled_cf_tif(self, rcp: str, mean_tif_path: str) -> str:
         """Resample the CF TIF to the resolution of the placement masks."""
         cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
-        resampled_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}_resampled.tif")
+        resampled_tif = os.path.join(cf_mean_dir, CF_MEAN_MASK_GRID_TIF_FILE_NAME.format(rcp=rcp))
 
         if os.path.exists(resampled_tif):
             logging.info(f"Using existing resampled CF TIF: {resampled_tif}")
@@ -368,7 +377,7 @@ class WindTurbinePlacement:
         are not touched.
         """
         cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
-        mean_tif    = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}.tif")
+        mean_tif    = os.path.join(cf_mean_dir, CF_MEAN_TIF_FILE_NAME.format(rcp=rcp))
 
         if not os.path.exists(mean_tif):
             wind_atlas_tif = self.config.get("paths", {}).get("wind_atlas_cf_tif")
@@ -558,7 +567,7 @@ class WindTurbinePlacement:
         ]
 
         cap_mw = self.config["processing"].get("turbine_capacity_MW", 2.35)
-        twh = sum(cf for _, _, cf in placed) * cap_mw * 8760 / 1e6
+        twh = sum(cf for _, _, cf in placed) * cap_mw * HOURS_PER_YEAR / 1e6
         logging.info(f"Est. annual generation for '{mask_name}': {twh:.3f} TWh")
         return placed
 
@@ -602,7 +611,7 @@ class WindTurbinePlacement:
         df_summary["mask"] = mask_name
         cap_mw = self.config["processing"].get("turbine_capacity_MW", 2.35)
         df_summary["P_MW"] = df_summary["N"] * cap_mw
-        df_summary["E_GWh"] = df_summary["N"] * df_summary["cf_mean"] * 8760 * cap_mw / 1e3
+        df_summary["E_GWh"] = df_summary["N"] * df_summary["cf_mean"] * HOURS_PER_YEAR * cap_mw / 1e3
 
         logging.info(f"Validation: {len(df_summary)} municipalities with turbines")
         return gdf_placed, df_summary
@@ -615,7 +624,7 @@ class WindTurbinePlacement:
         self, mask_name: str, rcp: str, gdf_placed: gpd.GeoDataFrame
     ) -> None:
         out_dir = os.path.join(self.config["paths"]["turbine_placement_geojson_dir"], rcp)
-        path = os.path.join(out_dir, f"turbine_placement_{mask_name}.geojson")
+        path = os.path.join(out_dir, TURBINE_PLACEMENT_FILE_NAME.format(mask_name=mask_name))
         gdf_placed.to_file(path, driver="GeoJSON")
         logging.info(f"Saved GeoJSON: {path}")
 

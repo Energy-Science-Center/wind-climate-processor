@@ -31,6 +31,7 @@ import pandas as pd
 import xarray as xr
 
 from climate_to_nexus.column_map import apply_db_format_gens, apply_db_format_profiles
+from climate_to_nexus.constants import COMBINED_PLACEMENT_NAME, GENERATOR_NAME, HOURS_PER_YEAR, NODE_NC_PREFIX
 
 
 logging.basicConfig(
@@ -338,9 +339,9 @@ def generate_new_profiles_from_nc(
                 continue
             if profile is None or np.all(np.isnan(profile)) or np.all(profile == 0):
                 continue
-            if len(profile) != 8760:
+            if len(profile) != HOURS_PER_YEAR:
                 raise ValueError(
-                    f"Profile length {len(profile)} ≠ 8760 for node={node}, bin={bin_idx}, year={year}"
+                    f"Profile length {len(profile)} ≠ {HOURS_PER_YEAR} for node={node}, bin={bin_idx}, year={year}"
                 )
 
             scaled  = profile * P
@@ -348,7 +349,7 @@ def generate_new_profiles_from_nc(
             # This makes profiles.Name == gens.Gen_ID so both tables can be
             # sorted by (Name/Gen_ID, year/start_year) and numbered consistently.
             cat_num = int(bin_key.replace("cat", "")) if bin_key.startswith("cat") else bin_key
-            name    = f"CH_RES_Wind_Cd1_cat{cat_num}_{node}"
+            name    = GENERATOR_NAME.format(cf_bin_number=cat_num, node_id=node)
 
             out = {
                 "Profile Number": profile_number,   # placeholder; renumbered after sort
@@ -469,7 +470,7 @@ def _process_single_nc(
     output_format: str = "db-format",
 ) -> None:
     """Process one multi-year NC file → profiles.csv + gens.csv in a named sub-folder."""
-    nc_stem = nc_path.stem.replace("node_dict_", "")
+    nc_stem = nc_path.stem.replace(NODE_NC_PREFIX, "")
     nc_output_dir = os.path.join(output_dir, nc_stem)
     os.makedirs(nc_output_dir, exist_ok=True)
 
@@ -558,17 +559,17 @@ def main(overrides: dict = None) -> None:
     node_nc_dir = paths_cfg.get("node_nc_dir")
     if not node_nc_dir:
         raise ValueError("Missing paths.node_nc_dir in TOML config")
-    nc_files = sorted(Path(node_nc_dir).glob("node_dict_*.nc"))
+    nc_files = sorted(Path(node_nc_dir).glob(f"{NODE_NC_PREFIX}*.nc"))
     if not nc_files:
-        raise ValueError(f"No node_dict_*.nc files found in: {node_nc_dir}")
+        raise ValueError(f"No {NODE_NC_PREFIX}*.nc files found in: {node_nc_dir}")
     allowed_masks = config.get("processing", {}).get("placement_masks")
     combined_rcp_cf = config.get("processing", {}).get("combined_rcp_cf", False)
     if allowed_masks:
         nc_files = [
             f for f in nc_files
             if any(
-                f.stem.startswith(f"node_dict_combined_{m}_") if combined_rcp_cf
-                else f.stem.startswith(f"node_dict_{m}_")
+                f.stem.startswith(f"{NODE_NC_PREFIX}{COMBINED_PLACEMENT_NAME}_{m}_") if combined_rcp_cf
+                else f.stem.startswith(f"{NODE_NC_PREFIX}{m}_")
                 for m in allowed_masks
             )
         ]

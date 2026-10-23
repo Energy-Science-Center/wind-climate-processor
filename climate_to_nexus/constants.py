@@ -1,0 +1,38 @@
+"""Values shared by several stages: each one is defined here only.
+
+Names follow nexus-e-framework/nexus_e/core_modules/wind_processing/wind_constants.py where the
+concept is the same.
+"""
+
+HOURS_PER_YEAR = 8760
+HOURS_PER_LEAP_YEAR = 8784
+
+# Capacity-factor bins of the Nexus-E generators; the labels are read by the nexus-e uploader.
+CF_BIN_EDGES = (0, 0.15, 0.2, 0.25, 0.3, 1)
+CF_BIN_LABELS = ("cat5", "cat4", "cat3", "cat2", "cat1")
+CF_BIN_DISPLAY_LABELS = ("cf < 0.15", "0.15-0.2", "0.2-0.25", "0.25-0.3", "≥ 0.3")
+
+# Generator and profile name in gens.csv / profiles.csv; Cd1 marks a candidate unit for the uploader.
+GENERATOR_NAME = "CH_RES_Wind_Cd1_cat{cf_bin_number}_{node_id}"
+
+# Margin added around the WindTopo extent when cropping climate data to Switzerland (degrees).
+WINDTOPO_BOUNDS_BUFFER_DEG = 0.1
+
+# File names written by one stage and read by another ({rcp}, {climate_year}, {mask_name}, {name}).
+CLIMATE_3H_FILE_NAME = "wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_{rcp}.nc"
+WINDTOPO_NC_FILE_NAME = "WindTopo_windspeed_100m_res5x.nc"
+WINDTOPO_MEAN_TIF_FILE_NAME = "WindTopo_windspeed_100m_res5x_mean.tif"
+MODEL_REFERENCE_HOURLY_FILE_NAME = "wind_simh_1h_{rcp}.nc"
+MODEL_TARGET_HOURLY_FILE_NAME = "wind_simp_1h_{rcp}.nc"
+DOWNSCALED_FILE_NAME = "wind_speed_100m_downscaled_{rcp}_{climate_year}.nc"
+DOWNSCALING_DIAGNOSTIC_FILE_NAME = "wind_means_diagnostic_{rcp}_{climate_year}.nc"
+CAPACITY_FACTOR_YEAR_FILE_NAME = "wind_power_{rcp}_{climate_year}.nc"
+CAPACITY_FACTOR_FILE_NAME = "wind_power_{rcp}.nc"
+CF_MEAN_TIF_FILE_NAME = "climate_cf_mean_{rcp}.tif"
+CF_MEAN_MASK_GRID_TIF_FILE_NAME = "climate_cf_mean_{rcp}_resampled.tif"
+COMBINED_PLACEMENT_NAME = "combined"  # used in place of {rcp} for the placement on the RCP-averaged CF
+TURBINE_PLACEMENT_PREFIX = "turbine_placement_"
+TURBINE_PLACEMENT_FILE_NAME = TURBINE_PLACEMENT_PREFIX + "{mask_name}.geojson"
+NODE_NC_PREFIX = "node_dict_"
+NODE_NC_FILE_NAME = NODE_NC_PREFIX + "{name}.nc"
+NODE_CSV_FILE_NAME = "wind_nexus_{name}.csv"

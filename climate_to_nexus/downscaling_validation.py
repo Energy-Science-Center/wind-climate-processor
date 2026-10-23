@@ -51,6 +51,14 @@ import xarray as xr
 from rasterio.enums import Resampling
 from scipy.spatial import cKDTree
 
+from climate_to_nexus.constants import (
+    DOWNSCALED_FILE_NAME,
+    DOWNSCALING_DIAGNOSTIC_FILE_NAME,
+    MODEL_REFERENCE_HOURLY_FILE_NAME,
+    MODEL_TARGET_HOURLY_FILE_NAME,
+    WINDTOPO_NC_FILE_NAME,
+)
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s — %(levelname)s — %(message)s",
@@ -101,7 +109,7 @@ def _save_means_diagnostic(
             means_grid[2], coords=spatial_coords, dims=spatial_dims,
             attrs={"description": "temporal mean of historical observations"}),
     })
-    path = os.path.join(out_dir, f"wind_means_diagnostic_{rcp}_{year}.nc")
+    path = os.path.join(out_dir, DOWNSCALING_DIAGNOSTIC_FILE_NAME.format(rcp=rcp, climate_year=year))
     ds.to_netcdf(path)
     log.info(f"Saved means diagnostic: {path}")
 
@@ -230,13 +238,13 @@ def main(overrides: dict = None) -> None:
         raise FileNotFoundError(f"No TIF files found in {wind_historical_tif_dir}")
     ref_tif = str(tif_files[0])
 
-    wind_historical_nc_path = os.path.join(wind_historical_nc_dir, "WindTopo_windspeed_100m_res5x.nc")
+    wind_historical_nc_path = os.path.join(wind_historical_nc_dir, WINDTOPO_NC_FILE_NAME)
 
     for rcp in scenarios:
         target_years = sorted(set(year_map[rcp].values())) if rcp in year_map else target_years_default
         log.info(f"Validating {rcp}: years={target_years}")
 
-        ref_path = os.path.join(wind_historical_nc_dir, f"wind_simh_1h_{rcp}.nc")
+        ref_path = os.path.join(wind_historical_nc_dir, MODEL_REFERENCE_HOURLY_FILE_NAME.format(rcp=rcp))
 
         # Load obs and build spatial index — needed for means diagnostic
         wind_obs = xr.open_dataset(wind_historical_nc_path, chunks={"time": 500})
@@ -270,7 +278,7 @@ def main(overrides: dict = None) -> None:
 
         for year in target_years:
             log.info(f"  Year {year}...")
-            downscaled_nc = os.path.join(wind_downscaled_dir, f"wind_speed_100m_downscaled_{rcp}_{year}.nc")
+            downscaled_nc = os.path.join(wind_downscaled_dir, DOWNSCALED_FILE_NAME.format(rcp=rcp, climate_year=year))
             if not os.path.exists(downscaled_nc):
                 log.warning(f"  Downscaled NC not found, skipping: {downscaled_nc}")
                 continue
@@ -283,7 +291,7 @@ def main(overrides: dict = None) -> None:
                                .reset_index("pixel"))
 
             wind_targets = xr.open_dataset(
-                os.path.join(wind_historical_nc_dir, f"wind_simp_1h_{rcp}.nc")
+                os.path.join(wind_historical_nc_dir, MODEL_TARGET_HOURLY_FILE_NAME.format(rcp=rcp))
             )
             simp_raw = wind_targets.sel(time=wind_targets.time.dt.year == year)
             nn_row, nn_col = np.unravel_index(nn_idx, sim_lats_2d.shape)

@@ -7,6 +7,14 @@ import logging
 from scipy import interpolate
 from cmethods import adjust
 
+from climate_to_nexus.constants import (
+    CLIMATE_3H_FILE_NAME,
+    DOWNSCALED_FILE_NAME,
+    MODEL_REFERENCE_HOURLY_FILE_NAME,
+    MODEL_TARGET_HOURLY_FILE_NAME,
+    WINDTOPO_NC_FILE_NAME,
+)
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s — %(levelname)s — %(message)s",
@@ -36,7 +44,7 @@ def get_simulated_wind_data(rcp, year_ref, years_target, climate_3h_11km_dir):
     Returns the wind100m DataArray for the year 2018.
     """
     # Load datasets
-    file_100 = os.path.join(climate_3h_11km_dir, "wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_" + rcp + ".nc")
+    file_100 = os.path.join(climate_3h_11km_dir, CLIMATE_3H_FILE_NAME.format(rcp=rcp))
 
     ds_100 = xr.open_dataset(file_100)
 
@@ -250,7 +258,7 @@ def build_pooled_simh(rcp, simh_years, climate_3h_11km_dir):
     -------
     (xr.DataArray (time, lat, lon), list[int])  pooled hourly series and years used
     """
-    file_100 = os.path.join(climate_3h_11km_dir, "wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_" + rcp + ".nc")
+    file_100 = os.path.join(climate_3h_11km_dir, CLIMATE_3H_FILE_NAME.format(rcp=rcp))
     with xr.open_dataset(file_100) as ds:
         wind = ds["wind100m"]
         years_in_file = set(int(y) for y in np.unique(wind.time.dt.year.values))
@@ -389,7 +397,7 @@ def main(overrides: dict = None):
 
     climate_3h_11km_dir = paths.get("climate_3h_11km_dir", "data/1_inputs/climate_wind/wind_speed_3h_11km")
     wind_historical_nc_dir = paths.get("wind_historical_nc_dir", "data/1_inputs/climate_wind/historical_high_temporal_spatial_resolution")
-    wind_historical_nc_path = os.path.join(wind_historical_nc_dir, "WindTopo_windspeed_100m_res5x.nc")
+    wind_historical_nc_path = os.path.join(wind_historical_nc_dir, WINDTOPO_NC_FILE_NAME)
     wind_downscaled_dir = paths.get("wind_downscaled_dir", "data/1_inputs/climate_wind/downscaled_data")
 
     os.makedirs(wind_historical_nc_dir, exist_ok=True)
@@ -408,8 +416,8 @@ def main(overrides: dict = None):
         nc_enc = {"zlib": True, "complevel": 5, "dtype": "float32", "_FillValue": -9999.0}
 
         # Step A+B: build wind_simh (simulated historical) and wind_simp (simulated projected) if not present
-        ref_path = os.path.join(wind_historical_nc_dir, f"wind_simh_1h_{rcp}.nc")
-        targets_path = os.path.join(wind_historical_nc_dir, f"wind_simp_1h_{rcp}.nc")
+        ref_path = os.path.join(wind_historical_nc_dir, MODEL_REFERENCE_HOURLY_FILE_NAME.format(rcp=rcp))
+        targets_path = os.path.join(wind_historical_nc_dir, MODEL_TARGET_HOURLY_FILE_NAME.format(rcp=rcp))
 
         # Also regenerate if the existing targets file is missing any of the requested years
         # (e.g. a previous run used different target_years)
@@ -600,7 +608,7 @@ def main(overrides: dict = None):
                 print(f"Bias correction successful! shape={wind_corrected.shape}, "
                       f"range={np.nanmin(valid_vals):.2f}–{np.nanmax(valid_vals):.2f}")
 
-                out_path = os.path.join(wind_downscaled_dir, f"wind_speed_100m_downscaled_{rcp}_{year}.nc")
+                out_path = os.path.join(wind_downscaled_dir, DOWNSCALED_FILE_NAME.format(rcp=rcp, climate_year=year))
                 wind_corrected.to_dataset(name="wind100m").to_netcdf(out_path, encoding=nc_enc_out)
                 years_written.append(year)
                 print(f"Saved: {out_path}")

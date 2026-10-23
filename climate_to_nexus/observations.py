@@ -31,6 +31,8 @@ import rioxarray
 import xarray as xr
 from rasterio.enums import Resampling
 
+from climate_to_nexus.constants import WINDTOPO_MEAN_TIF_FILE_NAME, WINDTOPO_NC_FILE_NAME
+
 # =============================================================================
 # Step 1 – TIF files → NC
 # =============================================================================
@@ -159,8 +161,8 @@ def main(overrides: dict = None) -> None:
     tif_dir = Path(paths["wind_historical_tif_dir"])
     nc_dir  = Path(paths["wind_historical_nc_dir"])
     suffix  = "_test" if test_mode else ""
-    out_nc  = nc_dir / f"WindTopo_windspeed_100m_res5x{suffix}.nc"
-    out_tif = nc_dir / f"WindTopo_windspeed_100m_res5x_mean{suffix}.tif"
+    out_nc  = nc_dir / WINDTOPO_NC_FILE_NAME.replace(".nc", f"{suffix}.nc")
+    out_tif = nc_dir / WINDTOPO_MEAN_TIF_FILE_NAME.replace(".tif", f"{suffix}.tif")
 
     if out_nc.exists():
         logging.info(f"WindTopo NC already exists — skipping Stage 0: {out_nc}")
