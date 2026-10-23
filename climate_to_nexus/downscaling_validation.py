@@ -218,8 +218,7 @@ def main(config: PipelineConfig) -> None:
             log.info(f"  Year {climate_year}...")
             downscaled_nc = os.path.join(wind_downscaled_dir, DOWNSCALED_FILE_NAME.format(rcp=rcp, climate_year=climate_year))
             if not os.path.exists(downscaled_nc):
-                log.warning(f"  Downscaled NC not found, skipping: {downscaled_nc}")
-                continue
+                raise FileNotFoundError(f"Downscaled NC not found: {downscaled_nc}")
 
             # Load corrected and simp for this climate year
             ds_corrected = xr.open_dataset(downscaled_nc)
