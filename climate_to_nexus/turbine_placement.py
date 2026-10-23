@@ -49,9 +49,9 @@ from shapely.geometry import Point
 from datetime import datetime
 from typing import List, Optional, Tuple
 
+from climate_to_nexus.capacity_factors import read_capacity_factors
 from climate_to_nexus.config import PipelineConfig
 from climate_to_nexus.constants import (
-    CAPACITY_FACTOR_FILE_NAME,
     CF_BIN_DISPLAY_LABELS,
     CF_BIN_EDGES,
     CF_MEAN_MASK_GRID_TIF_FILE_NAME,
@@ -205,8 +205,6 @@ class WindTurbinePlacement:
         Load climate capacity factor NC for *rcp*, crop to Switzerland,
         compute temporal mean, and save as a GeoTIFF.
         """
-        nc_path = os.path.join(self.config.paths.wind_capacity_factor_dir, CAPACITY_FACTOR_FILE_NAME.format(rcp=rcp))
-
         logging.info(f"[compute_climate_cf_mean_tif] rcp={rcp}")
         logging.info(f"  output: {out_tif_path}")
 
@@ -214,10 +212,7 @@ class WindTurbinePlacement:
         bounds = read_windtopo_bounds(self.config.paths.windtopo_mask)
 
         # 2. Open lazily
-        logging.info(f"  nc:   {nc_path}")
-        ds = xr.open_dataset(nc_path, chunks={})
-        var_name = list(ds.data_vars)[0]
-        da = ds[var_name]
+        da = read_capacity_factors(self.config, rcp)
         logging.info(f"  Dataset shape: {da.shape}")
 
         # 3. Crop to Switzerland

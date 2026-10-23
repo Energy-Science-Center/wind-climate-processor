@@ -179,7 +179,7 @@ def main(config: PipelineConfig) -> None:
     wind_historical_nc_path = os.path.join(wind_historical_nc_dir, WINDTOPO_NC_FILE_NAME)
 
     for rcp in config.processing.rcps:
-        climate_years = sorted(set(config.year_map[rcp].values()))
+        climate_years = config.get_climate_years(rcp)
         log.info(f"Validating {rcp}: climate years={climate_years}")
 
         model_target_path = os.path.join(wind_historical_nc_dir, MODEL_TARGET_HOURLY_FILE_NAME.format(rcp=rcp))

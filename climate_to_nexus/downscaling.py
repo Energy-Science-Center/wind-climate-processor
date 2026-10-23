@@ -195,7 +195,7 @@ def main(config: PipelineConfig) -> None:
     os.makedirs(wind_downscaled_dir, exist_ok=True)
 
     for rcp in config.processing.rcps:
-        climate_years = sorted(set(config.year_map[rcp].values()))
+        climate_years = config.get_climate_years(rcp)
         logging.info(f"Downscaling: rcp={rcp}, climate years={climate_years} (from year_map)")
 
         nc_enc = {"zlib": True, "complevel": 5, "dtype": "float32", "_FillValue": -9999.0}

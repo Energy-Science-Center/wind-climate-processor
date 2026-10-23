@@ -9,6 +9,8 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
+from climate_to_nexus.constants import CAPACITY_FACTOR_TEMP_FOLDER_NAME
+
 # Sections other tools read from the same playlist; the pipeline ignores them.
 OTHER_TOOL_SECTIONS = {"small_dataset", "test_region"}
 
@@ -115,6 +117,11 @@ class PipelineConfig:
         return self.strgrid_folder / f"strgird{self.strgrid_year}_shp"
 
     @property
+    def capacity_factor_year_dir(self) -> Path:
+        """Stage 2 per-year capacity factor files; read by Stages 3 and 4, can be deleted after a run."""
+        return self.paths.wind_capacity_factor_dir / CAPACITY_FACTOR_TEMP_FOLDER_NAME
+
+    @property
     def node_nc_output_dir(self) -> Path:
         """Stage 4 NetCDFs; one subfolder per strgrid so runs on different grids never overwrite each other."""
         return self.paths.node_nc_dir / self.processing.strgrid
@@ -131,6 +138,10 @@ class PipelineConfig:
         """Return {nexus_year: climate_year} of one RCP; year_source_override replaces entries of year_map."""
         override = self.year_source_override.get(rcp, {})
         return {nexus_year: override.get(nexus_year, climate_year) for nexus_year, climate_year in self.year_map[rcp].items()}
+
+    def get_climate_years(self, rcp: str) -> list[int]:
+        """Return the sorted climate years used by one RCP (year_source_override applied)."""
+        return sorted(set(self.get_year_map(rcp).values()))
 
 
 def _get_section(section_name: str, values: dict[str, Any], settings_class: type) -> Any:

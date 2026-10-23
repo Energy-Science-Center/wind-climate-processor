@@ -48,9 +48,9 @@ from scipy.spatial import KDTree
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
+from climate_to_nexus.capacity_factors import read_capacity_factors
 from climate_to_nexus.config import PipelineConfig
 from climate_to_nexus.constants import (
-    CAPACITY_FACTOR_FILE_NAME,
     CF_BIN_DISPLAY_LABELS,
     CF_BIN_EDGES,
     CF_BIN_LABELS,
@@ -254,12 +254,8 @@ class NodeDictClimate:
     # =========================================================================
 
     def _load_cf_aligned(self, rcp: str) -> xr.DataArray:
-        """Load the capacity factor NetCDF of one RCP lazily and crop it to Switzerland."""
-        nc_path = os.path.join(self.config.paths.wind_capacity_factor_dir, CAPACITY_FACTOR_FILE_NAME.format(rcp=rcp))
-        logging.info(f"Loading nc: {nc_path}")
-        ds = xr.open_dataset(nc_path, chunks={})
-        var_name = list(ds.data_vars)[0]
-        da = ds[var_name]
+        """Load the capacity factors of one RCP lazily and crop them to Switzerland."""
+        da = read_capacity_factors(self.config, rcp)
 
         # Crop to Switzerland
         da = crop_to_bounds(da, read_windtopo_bounds(self.config.paths.windtopo_mask))

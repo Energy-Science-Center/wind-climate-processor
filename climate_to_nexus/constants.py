@@ -26,7 +26,8 @@ MODEL_TARGET_HOURLY_FILE_NAME = "wind_simp_1h_{rcp}.nc"
 DOWNSCALED_FILE_NAME = "wind_speed_100m_downscaled_{rcp}_{climate_year}.nc"
 DOWNSCALING_DIAGNOSTIC_FILE_NAME = "wind_means_diagnostic_{rcp}_{climate_year}.nc"
 CAPACITY_FACTOR_YEAR_FILE_NAME = "wind_power_{rcp}_{climate_year}.nc"
-CAPACITY_FACTOR_FILE_NAME = "wind_power_{rcp}.nc"
+# Subfolder of wind_capacity_factor_dir with the per-year CF files; it can be deleted after a run.
+CAPACITY_FACTOR_TEMP_FOLDER_NAME = "temp"
 CF_MEAN_TIF_FILE_NAME = "climate_cf_mean_{rcp}.tif"
 CF_MEAN_MASK_GRID_TIF_FILE_NAME = "climate_cf_mean_{rcp}_resampled.tif"
 COMBINED_PLACEMENT_NAME = "combined"  # used in place of {rcp} for the placement on the RCP-averaged CF

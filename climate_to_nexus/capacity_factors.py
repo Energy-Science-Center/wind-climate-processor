@@ -8,7 +8,6 @@ from dask.diagnostics import ProgressBar
 
 from climate_to_nexus.config import PipelineConfig
 from climate_to_nexus.constants import (
-    CAPACITY_FACTOR_FILE_NAME,
     CAPACITY_FACTOR_YEAR_FILE_NAME,
     DOWNSCALED_FILE_NAME,
 )
@@ -29,9 +28,9 @@ def get_nc_encoding(sizes: dict[str, int]) -> dict:
 
 
 def main(config: PipelineConfig) -> None:
-    """Write hourly capacity factors per RCP and climate year, then merge the years into one NetCDF per RCP."""
+    """Write hourly capacity factors per RCP and climate year to capacity_factor_year_dir (one NetCDF each)."""
     wind_downscaled_dir = config.paths.wind_downscaled_dir
-    wind_capacity_factor_dir = config.paths.wind_capacity_factor_dir
+    wind_capacity_factor_dir = config.capacity_factor_year_dir
 
     os.environ["OMP_NUM_THREADS"] = os.environ.get("OMP_NUM_THREADS", "1")
     os.environ["MKL_NUM_THREADS"] = os.environ.get("MKL_NUM_THREADS", "1")
@@ -54,7 +53,7 @@ def main(config: PipelineConfig) -> None:
     wind_capacity_factor_dir.mkdir(parents=True, exist_ok=True)
 
     for rcp in config.processing.rcps:
-        climate_years = sorted(set(config.year_map[rcp].values()))
+        climate_years = config.get_climate_years(rcp)
         print(f"\nRCP {rcp}: climate years = {climate_years}")
 
         # ── Per-year pass ─────────────────────────────────────────────────────────────
@@ -123,30 +122,26 @@ def main(config: PipelineConfig) -> None:
             print(f"  Saved: {per_year_path}")
             ds_wind.close()
 
-        # ── Merge pass ────────────────────────────────────────────────────────
-        # Combine all per-year files into one file per RCP.
-        # Rebuilds only when a per-year file is newer than the merged file
-        # (i.e. a new year was just added).  Uses dask streaming so all years
-        # are never loaded into RAM simultaneously.
-        all_per_year = sorted(wind_capacity_factor_dir.glob(
-            CAPACITY_FACTOR_YEAR_FILE_NAME.format(rcp=rcp, climate_year="*")))
-        merged_path  = wind_capacity_factor_dir / CAPACITY_FACTOR_FILE_NAME.format(rcp=rcp)
-        merged_mtime = merged_path.stat().st_mtime if merged_path.exists() else 0
-        needs_merge  = any(p.stat().st_mtime > merged_mtime for p in all_per_year)
-
-        if needs_merge:
-            print(f"\n  Merging {len(all_per_year)} per-year file(s) → {merged_path.name} …")
-            ds_merged = xr.open_mfdataset(
-                all_per_year, combine="by_coords").chunk(BC_SUBDAILY_CHUNKS)
-            with ProgressBar(dt=60):
-                ds_merged.to_netcdf(merged_path, encoding={var_name: get_nc_encoding(dict(ds_merged[var_name].sizes))})
-            ds_merged.close()
-            print(f"  Saved merged: {merged_path}")
-        else:
-            print(f"  Merged file up-to-date: {merged_path.name} — skipping merge")
-
     print(
         "Time to compute wind power for all turbines: ",
         (time.time() - time_start) / 60,
         " minutes.",
     )
+
+
+def read_capacity_factors(config: PipelineConfig, rcp: str) -> xr.DataArray:
+    """Open the hourly capacity factors of all climate years of one RCP lazily, concatenated along time.
+
+    Raises if a year file is missing or was computed for another turbine type.
+    """
+    paths = [config.capacity_factor_year_dir / CAPACITY_FACTOR_YEAR_FILE_NAME.format(rcp=rcp, climate_year=year)
+             for year in config.get_climate_years(rcp)]
+    missing = [str(path) for path in paths if not path.exists()]
+    if missing:
+        raise FileNotFoundError(f"Capacity factor files missing (run Stage 2): {missing}")
+    capacity_factors = xr.open_mfdataset(paths, combine="by_coords")
+    var_name = config.processing.turbine_type.replace("/", "_")
+    if var_name not in capacity_factors:
+        raise ValueError(f"The capacity factor files of {rcp} hold {list(capacity_factors.data_vars)}, "
+                         f"not turbine_type '{config.processing.turbine_type}'")
+    return capacity_factors[var_name]

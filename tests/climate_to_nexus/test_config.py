@@ -68,6 +68,17 @@ class TestGetConfig:
         # Assert
         assert year_map == {2030: 2030, 2040: 2039, 2050: 2030}
 
+    def test_climate_years_are_sorted_and_include_the_override(self):
+        # Arrange
+        playlist = _playlist()
+        playlist["year_source_override"] = {"rcp26": {"2050": 2041}}
+
+        # Act
+        climate_years = get_config(playlist).get_climate_years("rcp26")
+
+        # Assert
+        assert climate_years == [2030, 2039, 2041]
+
     @pytest.mark.parametrize("section, key", [("processing", "scenarios"), ("paths", "gensTemplate"),
                                               ("run", "wind_node_nc")])
     def test_old_or_unknown_key_raises(self, section, key):
