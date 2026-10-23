@@ -172,7 +172,7 @@ def _resolve_pmin(df: pd.DataFrame) -> pd.DataFrame:
             return df
         raise ValueError(
             "Neither 'Pmin (MW)' nor 'Pmin_database (MW)' found — cannot resolve 'Pmin'. "
-            "Add a Pmin column or use output_format='historic-upload-format'."
+            "Add a Pmin column to the gens template."
         )
 
     def _has_data(col: str) -> bool:
@@ -182,7 +182,7 @@ def _resolve_pmin(df: pd.DataFrame) -> pd.DataFrame:
     if len(with_data) > 1:
         raise ValueError(
             f"Multiple Pmin source columns contain non-zero data ({with_data}) — "
-            "resolve manually before using output_format='db-format'."
+            "keep only one of them in the gens template."
         )
 
     pmin_col = with_data[0] if with_data else (

@@ -23,7 +23,6 @@ Configuration: passed in by run_pipeline.py (modules_playlist/run_pipeline.toml)
 
 import logging
 import os
-import unicodedata
 from pathlib import Path
 
 import numpy as np
@@ -37,39 +36,6 @@ from climate_to_nexus.constants import COMBINED_PLACEMENT_NAME, GENERATOR_NAME, 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s — %(levelname)s — %(message)s"
 )
-
-# =============================================================================
-# String sanitization
-# =============================================================================
-
-# German umlauts must be expanded before generic decomposition,
-# otherwise ä → a (not ae), which is incorrect in German contexts.
-_UMLAUT_MAP = str.maketrans({
-    "ä": "ae", "ö": "oe", "ü": "ue",
-    "Ä": "Ae", "Ö": "Oe", "Ü": "Ue",
-    "ß": "ss",
-})
-
-
-def _sanitize(value: str) -> str:
-    """Replace umlauts and other non-ASCII characters with ASCII equivalents."""
-    value = value.translate(_UMLAUT_MAP)
-    # Decompose remaining accented chars (e.g. é → e + combining accent) and drop the accent
-    return "".join(
-        c for c in unicodedata.normalize("NFD", value)
-        if unicodedata.category(c) != "Mn"   # Mn = non-spacing mark (accent)
-    )
-
-
-def _sanitize_df(df: pd.DataFrame) -> pd.DataFrame:
-    """Apply _sanitize to every string cell in a DataFrame (in-place copy)."""
-    df = df.copy()
-    for col in df.select_dtypes(include="object").columns:
-        df[col] = df[col].apply(
-            lambda v: _sanitize(v) if isinstance(v, str) else v
-        )
-    return df
-
 
 # =============================================================================
 # Defaults (overridden by TOML)
@@ -265,7 +231,7 @@ def _build_year_config(
 # Template helpers
 # =============================================================================
 
-def extract_template_values(df_gens_template: pd.DataFrame) -> tuple[dict, list[str]]:
+def extract_template_values(df_gens_template: pd.DataFrame) -> dict:
     """Extract reusable column values from the generator template CSV/DataFrame."""
     if df_gens_template.empty:
         raise ValueError("gensTemplate is empty")
@@ -284,7 +250,7 @@ def extract_template_values(df_gens_template: pd.DataFrame) -> tuple[dict, list[
         if col not in exclude_cols
     }
 
-    return template_values, df_gens_template.columns.tolist()
+    return template_values
 
 
 def build_node_info_lookup(df_node_codes: pd.DataFrame) -> dict:
@@ -466,8 +432,6 @@ def _process_single_nc(
     template_values: dict,
     year_config: dict,
     year_pairs_map: dict,   # {nexus_year: (start_year, end_year)}
-    cols_order: list,
-    output_format: str = "db-format",
 ) -> None:
     """Process one multi-year NC file → profiles.csv + gens.csv in a named sub-folder."""
     nc_stem = nc_path.stem.replace(NODE_NC_PREFIX, "")
@@ -526,20 +490,12 @@ def _process_single_nc(
     profiles_path = os.path.join(nc_output_dir, "profiles.csv")
     gens_path     = os.path.join(nc_output_dir, "gens.csv")
 
-    df_profiles_out = _sanitize_df(df_profiles.drop(columns=["node", "P"], errors="ignore"))
-    if output_format == "db-format":
-        df_profiles_out = apply_db_format_profiles(df_profiles_out)
+    df_profiles_out = apply_db_format_profiles(df_profiles.drop(columns=["node", "P"], errors="ignore"))
     df_profiles_out.to_csv(profiles_path, index=False, encoding="utf-8-sig", chunksize=100_000)
     logging.info(f"Saved profiles: {profiles_path}")
 
     if not df_gens.empty:
-        if output_format == "db-format":
-            gens_out = apply_db_format_gens(df_gens)
-        else:
-            gens_cols = [c for c in cols_order if c in df_gens.columns]
-            if "Lifetime (yr)" in df_gens.columns and "Lifetime (yr)" not in gens_cols:
-                gens_cols.append("Lifetime (yr)")
-            gens_out = _sanitize_df(df_gens[gens_cols])
+        gens_out = apply_db_format_gens(df_gens)
         gens_out.to_csv(gens_path, index=False, encoding="utf-8-sig")
     logging.info(f"Saved gens:     {gens_path}")
 
@@ -623,16 +579,14 @@ def main(overrides: dict = None) -> None:
         ic_lookup=ic_lookup,
     )
 
-    output_format = config.get("processing", {}).get("output_format", "db-format")
-
     # --- End-year mapping ---
     end_years_cfg = config.get("end_years", {})
     year_pairs_list = _build_year_pairs(years, end_years_cfg)
     year_pairs_map  = {start: (start, end) for start, end in year_pairs_list}
     logging.info(f"Year ranges: {year_pairs_list}")
 
-    # --- Template values + column order ---
-    template_values, cols_order = extract_template_values(df_gens_template)
+    # --- Template values ---
+    template_values = extract_template_values(df_gens_template)
 
     # --- Process each NC file ---
     n_ok = 0
@@ -647,8 +601,6 @@ def main(overrides: dict = None) -> None:
                 template_values,
                 year_config,
                 year_pairs_map,
-                cols_order,
-                output_format=output_format,
             )
             n_ok += 1
         except Exception as e:
