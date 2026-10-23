@@ -62,8 +62,8 @@ from climate_to_nexus.constants import (
     NODE_NC_FILE_NAME,
     NODE_NC_PREFIX,
     TURBINE_PLACEMENT_PREFIX,
-    WINDTOPO_BOUNDS_BUFFER_DEG,
 )
+from climate_to_nexus.switzerland_extent import check_same_grid, crop_to_bounds, read_windtopo_bounds
 
 
 # =============================================================================
@@ -157,6 +157,8 @@ class NodeDictClimate:
         logging.info(f"Loading mean CF TIF for bin assignment: {mean_tif}")
         da_mean_tif = rxr.open_rasterio(mean_tif, masked=True).squeeze("band", drop=True)
         da_mean = da_mean_tif.rename({"x": "lon", "y": "lat"})
+        # Cell indices of the KDTree on this grid are used to read the CF NetCDF below.
+        check_same_grid(da_mean, da, f"Mean CF TIF {mean_tif} and the CF NetCDF of {rcp}")
 
         cf_lats = da_mean["lat"].values
         cf_lons = da_mean["lon"].values
@@ -260,28 +262,10 @@ class NodeDictClimate:
         da = ds[var_name]
 
         # Crop to Switzerland
-        lat_min, lat_max, lon_min, lon_max = self._get_windtopo_bounds()
-        lats = da["lat"].values
-        if lats[0] > lats[-1]:
-            da = da.sel(lat=slice(lat_max, lat_min), lon=slice(lon_min, lon_max))
-        else:
-            da = da.sel(lat=slice(lat_min, lat_max), lon=slice(lon_min, lon_max))
+        da = crop_to_bounds(da, read_windtopo_bounds(self.config.paths.windtopo_mask))
         logging.info(f"Shape after CH crop: {da.shape}")
 
         return da
-
-    def _get_windtopo_bounds(self) -> Tuple[float, float, float, float]:
-        """Read WindTopo mask TIF bounds to derive the Switzerland bounding box."""
-        path = self.config.paths.windtopo_mask
-        da = rxr.open_rasterio(path, masked=True)
-        if da.rio.crs is None:
-            da = da.rio.write_crs("EPSG:4326")
-        elif da.rio.crs.to_epsg() != 4326:
-            da = da.rio.reproject("EPSG:4326")
-        left, bottom, right, top = da.rio.bounds()
-        buf = WINDTOPO_BOUNDS_BUFFER_DEG
-        return (bottom - buf, top + buf, left - buf, right + buf)
-
 
     def _load_turbine_placements(self, geojson_path: str) -> None:
         """

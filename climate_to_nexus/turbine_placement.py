@@ -58,8 +58,8 @@ from climate_to_nexus.constants import (
     COMBINED_PLACEMENT_NAME,
     HOURS_PER_YEAR,
     TURBINE_PLACEMENT_FILE_NAME,
-    WINDTOPO_BOUNDS_BUFFER_DEG,
 )
+from climate_to_nexus.switzerland_extent import crop_to_bounds, read_windtopo_bounds
 
 
 # =============================================================================
@@ -199,46 +199,6 @@ class WindTurbinePlacement:
     # Climate CF TIF preparation
     # =========================================================================
 
-    def _get_windtopo_bounds(self) -> Tuple[float, float, float, float]:
-        """
-        Read WindTopo mask TIF bounds to derive the Switzerland bounding box.
-
-        Returns:
-            (lat_min, lat_max, lon_min, lon_max) with a 0.1° buffer.
-        """
-        path = self.config.paths.windtopo_mask
-        logging.info(f"Reading WindTopo bounds from: {path}")
-        da = rxr.open_rasterio(path, masked=True)
-        if da.rio.crs is None:
-            da = da.rio.write_crs("EPSG:4326")
-        elif da.rio.crs.to_epsg() != 4326:
-            da = da.rio.reproject("EPSG:4326")
-        left, bottom, right, top = da.rio.bounds()
-
-        buf = WINDTOPO_BOUNDS_BUFFER_DEG
-        bounds = (bottom - buf, top + buf, left - buf, right + buf)
-        logging.info(
-            f"WindTopo bounds (buffered): lat=[{bounds[0]:.3f}, {bounds[1]:.3f}]"
-            f"  lon=[{bounds[2]:.3f}, {bounds[3]:.3f}]"
-        )
-        return bounds
-
-    @staticmethod
-    def _bbox_crop(
-        da: xr.DataArray,
-        lat_bounds: Tuple[float, float],
-        lon_bounds: Tuple[float, float],
-    ) -> xr.DataArray:
-        """Crop DataArray to bounding box, handling ascending or descending lat."""
-        lat_min, lat_max = min(lat_bounds), max(lat_bounds)
-        lon_min, lon_max = min(lon_bounds), max(lon_bounds)
-        lats = da["lat"].values
-        if lats[0] > lats[-1]:  # descending
-            da = da.sel(lat=slice(lat_max, lat_min), lon=slice(lon_min, lon_max))
-        else:
-            da = da.sel(lat=slice(lat_min, lat_max), lon=slice(lon_min, lon_max))
-        return da
-
     def _compute_climate_cf_mean_tif(self, rcp: str, out_tif_path: str) -> None:
         """
         Load climate capacity factor NC for *rcp*, crop to Switzerland,
@@ -250,7 +210,7 @@ class WindTurbinePlacement:
         logging.info(f"  output: {out_tif_path}")
 
         # 1. Bounds from WindTopo NC
-        lat_min, lat_max, lon_min, lon_max = self._get_windtopo_bounds()
+        bounds = read_windtopo_bounds(self.config.paths.windtopo_mask)
 
         # 2. Open lazily
         logging.info(f"  nc:   {nc_path}")
@@ -260,7 +220,7 @@ class WindTurbinePlacement:
         logging.info(f"  Dataset shape: {da.shape}")
 
         # 3. Crop to Switzerland
-        da = self._bbox_crop(da, (lat_min, lat_max), (lon_min, lon_max))
+        da = crop_to_bounds(da, bounds)
         logging.info(f"  Shape after crop: {da.shape}")
 
         # 4. Temporal mean over all years — computed in time-chunks to show progress
