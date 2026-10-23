@@ -58,7 +58,7 @@ wind_historical_nc_dir       = "data/1_inputs/climate_wind/historical_1h_265m"
 downscaling_validation_dir   = "data/2_intermediate_files/wind/downscaling_validation"
 wind_downscaled_dir          = "data/1_inputs/climate_wind/downscaled_data/pooled-percentile-qdm"
 wind_capacity_factor_dir     = "data/1_inputs/climate_wind/capacity_factor_1h_250m/pooled-percentile-qdm"
-climate_cf_mean_tif_dir      = "data/2_intermediate_files/wind/climate_cf_mean/pooled-percentile-qdm"
+capacity_factor_mean_tif_dir  = "data/2_intermediate_files/wind/climate_cf_mean/pooled-percentile-qdm"
 turbine_placement_validation_dir = "data/2_intermediate_files/wind/turbine_placement/validation/2026-09-23"
 node_nc_validation_dir           = "data/2_intermediate_files/wind/node_nc_validation"
 
@@ -71,10 +71,7 @@ nexuse_csv_dir                = "data/3_final_files/nexuse/wind/2026-09-23"
 # Hardware / performance
 # =============================================================================
 [performance]
-dask_num_workers        = 4    # wind_capacity_factors.py: workers
-dask_threads_per_worker = 9    # wind_capacity_factors.py: threads per worker
-dask_threads            = 36   # wind_node_nc.py: total dask threads
-available_ram_gb        = 400  # wind_node_nc.py: RAM budget for fast year-slice loading
+dask_threads            = 36   # threads of the Dask computations in Stages 2 and 4
 
 # =============================================================================
 # Year mapping: nexus_year → source_year in capacity factor NC

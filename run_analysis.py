@@ -846,7 +846,7 @@ def cf_spatial_comparison(paths: dict):
     import matplotlib.colors as mcolors
     import matplotlib.patches as mpatches
 
-    cf_tif_dir = paths["climate_cf_mean_tif_dir"]
+    cf_tif_dir = paths["capacity_factor_mean_tif_dir"]
     od = out_dir("cf_spatial_comparison")
 
     BINS = [0.12, 0.15, 0.20, 0.25, 0.30]
@@ -944,7 +944,7 @@ def cf_dashboard(paths: dict):
     import dash
     from dash import dcc, html, Input, Output, State
 
-    cf_tif_dir = paths["climate_cf_mean_tif_dir"]
+    cf_tif_dir = paths["capacity_factor_mean_tif_dir"]
 
     raster_paths = {}
     for rcp in ["rcp26", "rcp85"]:

@@ -17,10 +17,10 @@ PLAYLIST = {
     "paths": {name: f"data/{name}" for name in [
         "strgrid_dir", "placement_masks_dir", "gens_template", "municipalities_shp", "climate_3h_11km_dir",
         "wind_historical_tif_dir", "windtopo_mask", "wind_historical_nc_dir", "downscaling_validation_dir",
-        "wind_downscaled_dir", "wind_capacity_factor_dir", "climate_cf_mean_tif_dir",
+        "wind_downscaled_dir", "wind_capacity_factor_dir", "capacity_factor_mean_tif_dir",
         "turbine_placement_validation_dir", "node_nc_validation_dir", "turbine_placement_geojson_dir",
         "node_nc_dir", "nexuse_csv_dir"]},
-    "performance": {"dask_num_workers": 4, "dask_threads_per_worker": 9, "dask_threads": 36, "available_ram_gb": 400},
+    "performance": {"dask_threads": 36},
     "costs": {"data_dir": "cost_data", "cost_scenario": "Reference"},
     "year_map": {"rcp26": {"2030": 2030, "2040": 2039, "2050": 2052},
                  "rcp85": {"2030": 2032, "2040": 2039, "2050": 2051}},

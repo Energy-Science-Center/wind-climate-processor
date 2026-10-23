@@ -60,7 +60,7 @@ class PathSettings:
     downscaling_validation_dir: Path
     wind_downscaled_dir: Path
     wind_capacity_factor_dir: Path
-    climate_cf_mean_tif_dir: Path
+    capacity_factor_mean_tif_dir: Path
     turbine_placement_validation_dir: Path
     node_nc_validation_dir: Path
     turbine_placement_geojson_dir: Path
@@ -73,10 +73,7 @@ class PathSettings:
 class PerformanceSettings:
     """Parallelism and memory settings; they do not change results."""
 
-    dask_num_workers: int
-    dask_threads_per_worker: int
-    dask_threads: int
-    available_ram_gb: float
+    dask_threads: int  # threads of the Dask computations in Stages 2 and 4
 
 
 @dataclass(frozen=True)
@@ -197,8 +194,8 @@ def check_config(config: PipelineConfig) -> None:
     if len(config.processing.reference_years) != 2 or \
             config.processing.reference_years[0] > config.processing.reference_years[1]:
         raise ValueError(f"reference_years must be [first, last], got {config.processing.reference_years}")
-    if config.performance.dask_threads < 1 or config.performance.dask_num_workers < 1:
-        raise ValueError("dask_threads and dask_num_workers must be at least 1")
+    if config.performance.dask_threads < 1:
+        raise ValueError("dask_threads must be at least 1")
     if not config.processing.strgrid.startswith("strgrid"):
         raise ValueError(f"strgrid must look like 'strgrid2040', got '{config.processing.strgrid}'")
 

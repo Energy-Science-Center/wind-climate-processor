@@ -119,7 +119,7 @@ class WindTurbinePlacement:
         Average the resampled CF TIFs across all RCP scenarios, run turbine
         placement on the result, and save outputs under the 'combined' label.
         """
-        cf_mean_dir = Path(self.config.paths.climate_cf_mean_tif_dir)
+        cf_mean_dir = Path(self.config.paths.capacity_factor_mean_tif_dir)
         combined_tif = cf_mean_dir / CF_MEAN_MASK_GRID_TIF_FILE_NAME.format(rcp=COMBINED_PLACEMENT_NAME)
 
         if not combined_tif.exists():
@@ -249,7 +249,7 @@ class WindTurbinePlacement:
 
     def _get_or_prepare_resampled_cf_tif(self, rcp: str, mean_tif_path: str) -> str:
         """Resample the CF TIF to the resolution of the placement masks."""
-        cf_mean_dir = self.config.paths.climate_cf_mean_tif_dir
+        cf_mean_dir = self.config.paths.capacity_factor_mean_tif_dir
         resampled_tif = os.path.join(cf_mean_dir, CF_MEAN_MASK_GRID_TIF_FILE_NAME.format(rcp=rcp))
 
         if os.path.exists(resampled_tif):
@@ -289,7 +289,7 @@ class WindTurbinePlacement:
         reprojected to EPSG:4326 and used directly — the hourly NC/Zarr files
         are not touched.
         """
-        cf_mean_dir = self.config.paths.climate_cf_mean_tif_dir
+        cf_mean_dir = self.config.paths.capacity_factor_mean_tif_dir
         mean_tif    = os.path.join(cf_mean_dir, CF_MEAN_TIF_FILE_NAME.format(rcp=rcp))
 
         if not os.path.exists(mean_tif):

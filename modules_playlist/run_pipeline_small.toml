@@ -53,7 +53,7 @@ wind_historical_nc_dir           = "data/small/output/historical_1h_265m"
 downscaling_validation_dir       = "data/small/output/downscaling_validation"
 wind_downscaled_dir              = "data/small/output/downscaled_data"
 wind_capacity_factor_dir         = "data/small/output/capacity_factor_1h_250m"
-climate_cf_mean_tif_dir          = "data/small/output/climate_cf_mean"
+capacity_factor_mean_tif_dir      = "data/small/output/climate_cf_mean"
 turbine_placement_validation_dir = "data/small/output/turbine_placement/validation"
 node_nc_validation_dir           = "data/small/output/node_nc_validation"
 turbine_placement_geojson_dir    = "data/small/output/turbine_placement/geojson"
@@ -61,10 +61,7 @@ node_nc_dir                      = "data/small/output/wind_node_nc"
 nexuse_csv_dir                   = "data/small/output/nexuse"
 
 [performance]
-dask_num_workers        = 4
-dask_threads_per_worker = 9
 dask_threads            = 8
-available_ram_gb        = 8
 
 [year_map.rcp26]
 "2030" = 2030

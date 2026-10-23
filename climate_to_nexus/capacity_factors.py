@@ -34,11 +34,9 @@ def main(config: PipelineConfig) -> None:
     wind_downscaled_dir = config.paths.wind_downscaled_dir
     wind_capacity_factor_dir = config.capacity_factor_year_dir
 
-    dask_workers = config.performance.dask_num_workers
-    dask_threads = config.performance.dask_threads_per_worker
-    dask_settings = {"logging.distributed": "error", "num_workers": dask_workers,
-                     "threads_per_worker": dask_threads, "array.chunk-size": "400MiB"}
-    logging.info(f"Dask: {dask_workers} workers x {dask_threads} threads = {dask_workers * dask_threads} total threads")
+    dask_threads = config.performance.dask_threads
+    dask_settings = {"scheduler": "threads", "num_workers": dask_threads, "array.chunk-size": "400MiB"}
+    logging.info(f"Dask: {dask_threads} threads")
 
     time_start = time.time()
     logging.info("Computing the smoothed power curve...")

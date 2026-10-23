@@ -131,13 +131,11 @@ class NodeDictClimate:
 
         self.turbine_placements: Optional[gpd.GeoDataFrame] = None
 
-        self.available_ram_gb: float = config.performance.available_ram_gb
-        dask_threads: int = config.performance.dask_threads
 
         logging.info("Initialized NodeDictClimate processor")
         logging.info(f"Turbine capacity: {self.turbine_capacity_mw:.2f} MW")
         logging.info(f"CF bin edges: {self.cf_bin_edges}")
-        logging.info(f"Performance: available_ram_gb={self.available_ram_gb}, dask_threads={dask_threads}")
+        logging.info(f"Performance: dask_threads={config.performance.dask_threads}")
 
     def process(self) -> None:
         """Run the complete pipeline for all configured RCP scenarios."""
@@ -166,7 +164,7 @@ class NodeDictClimate:
         da = self._load_cf_aligned(rcp)
 
         # Mean CF TIF — use the per-RCP one for CF-bin assignment
-        cf_mean_dir = self.config.paths.climate_cf_mean_tif_dir
+        cf_mean_dir = self.config.paths.capacity_factor_mean_tif_dir
         mean_tif = os.path.join(cf_mean_dir, CF_MEAN_TIF_FILE_NAME.format(rcp=rcp))
         logging.info(f"Loading mean CF TIF for bin assignment: {mean_tif}")
         da_mean_tif = rxr.open_rasterio(mean_tif, masked=True).squeeze("band", drop=True)
@@ -218,14 +216,9 @@ class NodeDictClimate:
             da_year = da.sel(time=slice(f"{climate_year}-01-01", f"{climate_year}-12-31"))
             if da_year.time.size == 0:
                 raise ValueError(f"Year {climate_year} not found in dataset")
-            n_elements = da_year.time.size * len(da_year["lat"]) * len(da_year["lon"])
-            slice_gb = n_elements * np.dtype("float32").itemsize / 1e9
-            if self.available_ram_gb > 0 and slice_gb <= self.available_ram_gb:
-                logging.info(f"Pre-loading year {climate_year} into RAM ({slice_gb:.1f} GB) ...")
-                climate_year_cf = da_year.values
-            else:
-                logging.info(f"Pre-loading year {climate_year} via dask ({slice_gb:.1f} GB) ...")
-                climate_year_cf = da_year.compute().values
+            slice_gb = da_year.size * np.dtype("float32").itemsize / 1e9
+            logging.info(f"Loading year {climate_year} into RAM ({slice_gb:.1f} GB) ...")
+            climate_year_cf = da_year.values
             if climate_year_cf.shape[0] == HOURS_PER_LEAP_YEAR:
                 time_idx = pd.DatetimeIndex(da_year.time.values)
                 not_feb29 = ~((time_idx.month == 2) & (time_idx.day == 29))
