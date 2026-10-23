@@ -50,6 +50,7 @@ from datetime import datetime
 from typing import List, Optional, Tuple
 
 from climate_to_nexus.capacity_factors import read_capacity_factors
+from climate_to_nexus.cached_files import check_cached_file, write_tif_cache_settings
 from climate_to_nexus.config import PipelineConfig
 from climate_to_nexus.constants import (
     CF_BIN_DISPLAY_LABELS,
@@ -122,7 +123,11 @@ class WindTurbinePlacement:
         cf_mean_dir = Path(self.config.paths.capacity_factor_mean_tif_dir)
         combined_tif = cf_mean_dir / CF_MEAN_MASK_GRID_TIF_FILE_NAME.format(rcp=COMBINED_PLACEMENT_NAME)
 
-        if not combined_tif.exists():
+        combined_settings = {
+            "rcps": ",".join(rcps),
+            **{f"source_{rcp}": str(self._get_cf_mean_settings(rcp)) for rcp in rcps},
+        }
+        if not check_cached_file(combined_tif, combined_settings, self.config.processing.recompute_cached_files):
             logging.info("Building combined (averaged) CF TIF ...")
             arrays = []
             for rcp in rcps:
@@ -140,6 +145,7 @@ class WindTurbinePlacement:
 
             cf_mean_dir.mkdir(parents=True, exist_ok=True)
             da_combined.rio.to_raster(str(combined_tif))
+            write_tif_cache_settings(combined_tif, combined_settings)
             logging.info(f"Saved combined CF TIF: {combined_tif}")
         else:
             logging.info(f"Using existing combined CF TIF: {combined_tif}")
@@ -252,7 +258,8 @@ class WindTurbinePlacement:
         cf_mean_dir = self.config.paths.capacity_factor_mean_tif_dir
         resampled_tif = os.path.join(cf_mean_dir, CF_MEAN_MASK_GRID_TIF_FILE_NAME.format(rcp=rcp))
 
-        if os.path.exists(resampled_tif):
+        if check_cached_file(Path(resampled_tif), self._get_cf_mean_settings(rcp),
+                             self.config.processing.recompute_cached_files):
             logging.info(f"Using existing resampled CF TIF: {resampled_tif}")
             return resampled_tif
 
@@ -276,6 +283,7 @@ class WindTurbinePlacement:
 
         da_resampled = da.rio.reproject_match(ref_mask, resampling=Resampling.average)
         da_resampled.rio.to_raster(resampled_tif)
+        write_tif_cache_settings(Path(resampled_tif), self._get_cf_mean_settings(rcp))
         logging.info(
             f"Saved resampled CF TIF: {resampled_tif}  "
             f"(resolution: {da_resampled.rio.resolution()})"
@@ -292,7 +300,8 @@ class WindTurbinePlacement:
         cf_mean_dir = self.config.paths.capacity_factor_mean_tif_dir
         mean_tif    = os.path.join(cf_mean_dir, CF_MEAN_TIF_FILE_NAME.format(rcp=rcp))
 
-        if not os.path.exists(mean_tif):
+        settings = self._get_cf_mean_settings(rcp)
+        if not check_cached_file(Path(mean_tif), settings, self.config.processing.recompute_cached_files):
             wind_atlas_tif = self.config.paths.wind_atlas_cf_tif
             if wind_atlas_tif:
                 logging.info(f"wind_atlas_cf_tif set - using: {wind_atlas_tif}")
@@ -300,8 +309,16 @@ class WindTurbinePlacement:
             else:
                 logging.info(f"Mean TIF not found for {rcp} - computing from capacity factor NC...")
                 self._compute_climate_cf_mean_tif(rcp, mean_tif)
+            write_tif_cache_settings(Path(mean_tif), settings)
 
         return mean_tif
+
+    def _get_cf_mean_settings(self, rcp: str) -> dict[str, str]:
+        """Return the settings the mean CF TIF of one RCP depends on (recorded in its tags)."""
+        if self.config.paths.wind_atlas_cf_tif:
+            return {"wind_atlas_cf_tif": self.config.paths.wind_atlas_cf_tif.as_posix()}
+        return {"turbine_type": self.config.processing.turbine_type,
+                "climate_years": ",".join(str(year) for year in self.config.get_climate_years(rcp))}
 
     def _prepare_wind_atlas_cf_tif(self, src_tif: str, out_tif: str) -> None:
         """Reproject the wind atlas annual CF TIF to EPSG:4326 and save it.

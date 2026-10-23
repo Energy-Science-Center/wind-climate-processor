@@ -42,6 +42,7 @@ class ProcessingSettings:
     placement_cf_threshold: float  # minimum mean capacity factor of a turbine site (0-1)
     placement_min_distance_m: float  # minimum distance between two turbines (m)
     windtopo_full_year: bool  # false: Stage 0 reads only the first WindTopo TIF (6 hours)
+    recompute_cached_files: bool  # true: recompute files that stages otherwise reuse when they exist
     placement_masks: tuple[str, ...] = ()  # mask names to use; empty: every mask in placement_masks_dir
 
 

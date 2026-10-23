@@ -6,6 +6,7 @@ import dask
 import xarray as xr
 from dask.diagnostics import ProgressBar
 
+from climate_to_nexus.cached_files import check_cached_file, get_cache_attributes
 from climate_to_nexus.config import PipelineConfig
 from climate_to_nexus.constants import (
     CAPACITY_FACTOR_VARIABLE,
@@ -58,7 +59,8 @@ def main(config: PipelineConfig) -> None:
                 per_year_path = wind_capacity_factor_dir / \
                     CAPACITY_FACTOR_YEAR_FILE_NAME.format(rcp=rcp, climate_year=climate_year)
 
-                if per_year_path.exists():
+                if check_cached_file(per_year_path, {"turbine_type": turbine_type},
+                                     config.processing.recompute_cached_files):
                     logging.info(f"  SKIP {rcp} {climate_year} - {per_year_path.name} already exists")
                     continue
 
@@ -113,7 +115,9 @@ def main(config: PipelineConfig) -> None:
                     )
 
                     da_power_full.attrs["turbine_type"] = turbine_type
-                    da_power_full.to_dataset(name=CAPACITY_FACTOR_VARIABLE).to_netcdf(
+                    capacity_factor_dataset = da_power_full.to_dataset(name=CAPACITY_FACTOR_VARIABLE)
+                    capacity_factor_dataset.attrs.update(get_cache_attributes({"turbine_type": turbine_type}))
+                    capacity_factor_dataset.to_netcdf(
                         per_year_path, encoding={CAPACITY_FACTOR_VARIABLE: get_nc_encoding(dict(da_power_full.sizes))})
                 logging.info(f"  Saved: {per_year_path}")
                 ds_wind.close()

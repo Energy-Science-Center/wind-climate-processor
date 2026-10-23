@@ -31,6 +31,7 @@ import rioxarray
 import xarray as xr
 from rasterio.enums import Resampling
 
+from climate_to_nexus.cached_files import check_cached_file, get_cache_attributes
 from climate_to_nexus.config import PipelineConfig
 from climate_to_nexus.constants import WIND_SPEED_VARIABLE, WINDTOPO_MEAN_TIF_FILE_NAME, WINDTOPO_NC_FILE_NAME
 
@@ -61,7 +62,7 @@ def _read_one_tif(tif_path: str) -> xr.DataArray:
     return obs
 
 
-def tifs_to_nc(tif_paths: List[str], out_nc: str) -> None:
+def tifs_to_nc(tif_paths: List[str], out_nc: str, attributes: dict[str, str]) -> None:
     """
     Convert one or more 6-band WindTopo TIFs to a single NetCDF file.
     All TIFs are concatenated along the time dimension before writing.
@@ -79,6 +80,7 @@ def tifs_to_nc(tif_paths: List[str], out_nc: str) -> None:
     logging.info(f"  Combined shape: {wind.shape}")
 
     ds = wind.to_dataset(name=WIND_SPEED_VARIABLE)
+    ds.attrs.update(attributes)
     ds["lat"].attrs.update(
         standard_name="latitude", long_name="latitude", units="degrees_north"
     )
@@ -145,7 +147,8 @@ def main(config: PipelineConfig) -> None:
     out_nc  = nc_dir / WINDTOPO_NC_FILE_NAME.replace(".nc", f"{suffix}.nc")
     out_tif = nc_dir / WINDTOPO_MEAN_TIF_FILE_NAME.replace(".tif", f"{suffix}.tif")
 
-    if out_nc.exists():
+    cache_settings = {"source_tif_dir": tif_dir.as_posix()}
+    if check_cached_file(out_nc, cache_settings, config.processing.recompute_cached_files):
         logging.info(f"WindTopo NC already exists - skipping Stage 0: {out_nc}")
         return
 
@@ -159,7 +162,7 @@ def main(config: PipelineConfig) -> None:
     else:
         logging.info(f"FULL MODE: {len(tif_files)} files")
 
-    tifs_to_nc([str(p) for p in tif_files], str(out_nc))
+    tifs_to_nc([str(p) for p in tif_files], str(out_nc), get_cache_attributes(cache_settings))
     nc_mean_to_tif(str(out_nc), str(out_tif))
 
     logging.info("=" * 60)

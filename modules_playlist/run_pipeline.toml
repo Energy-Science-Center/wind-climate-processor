@@ -29,6 +29,7 @@ single_mask     = false            # true = only first mask (for testing)
 
 # --- Stage 0 ---
 windtopo_full_year = true          # false = first TIF only (~6 h), for a quick spatial check
+recompute_cached_files = false   # true: recompute files that stages reuse when they exist
 
 # --- Stage 1 ---
 reference_years    = [2016, 2035]  # pooled_percentile_qdm: model reference years, taken from each RCP's own file

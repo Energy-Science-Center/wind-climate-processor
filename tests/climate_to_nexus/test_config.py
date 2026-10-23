@@ -13,7 +13,7 @@ PLAYLIST = {
     "processing": {"rcps": ["rcp26", "rcp85"], "reference_years": [2016, 2035], "n_percentiles": 99,
                    "turbine_type": "E-92/2350", "turbine_capacity_mw": 2.35, "strgrid": "strgrid2040",
                    "single_mask": False, "placement_cf_threshold": 0.12, "placement_min_distance_m": 500,
-                   "windtopo_full_year": True},
+                   "windtopo_full_year": True, "recompute_cached_files": False},
     "paths": {name: f"data/{name}" for name in [
         "strgrid_dir", "placement_masks_dir", "gens_template", "municipalities_shp", "climate_3h_11km_dir",
         "wind_historical_tif_dir", "windtopo_mask", "wind_historical_nc_dir", "downscaling_validation_dir",

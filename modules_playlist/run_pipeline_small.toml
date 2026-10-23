@@ -34,6 +34,7 @@ placement_min_distance_m = 500    # Stage 3: minimum distance between two turbin
 single_mask     = false
 
 windtopo_full_year = true
+recompute_cached_files = false   # true: recompute files that stages reuse when they exist
 
 reference_years    = [2016, 2035]
 n_percentiles      = 99
