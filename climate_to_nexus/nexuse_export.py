@@ -90,7 +90,7 @@ def _calculate_annualized_costs(df_inv, df_ann, currency_conversion) -> pd.DataF
 
 def _build_year_config(
     cost_data_dir: Path,
-    years: tuple,
+    nexus_years: tuple,
     scenario: str,
     technology: str = COST_TECHNOLOGY,
     size: str = COST_SIZE,
@@ -112,19 +112,19 @@ def _build_year_config(
     lookup_value = ic_lookup or technology
     year_config = {}
 
-    for year in years:
-        rows = df_costs[df_costs["Year"] == year]
+    for nexus_year in nexus_years:
+        rows = df_costs[df_costs["Year"] == nexus_year]
         if size:
             rows = rows[rows["Size"] == size]
         if rows.empty:
-            raise ValueError(f"No cost data for technology={technology}, year={year}, size='{size}'")
+            raise ValueError(f"No cost data for technology={technology}, year={nexus_year}, size='{size}'")
 
         row = rows.iloc[0]
         ann_cost_eur_mw = float(row["annualized_cost"] * 1000)
         raw_cost_eur_mw = float(row["Investment_cost_EUR"] * 1000)
 
         fom_row = df_fom[
-            (df_fom["Technology"] == technology) & (df_fom["Year"] == year)
+            (df_fom["Technology"] == technology) & (df_fom["Year"] == nexus_year)
         ]
         if fom_row.empty:
             fom_cost = 0.0
@@ -139,7 +139,7 @@ def _build_year_config(
             else:
                 fom_cost = 0.0
 
-        year_config[year] = {
+        year_config[nexus_year] = {
             "Fixed O&M Costs (Euro/MW/yr)":    fom_cost,
             "IC lookup":                        lookup_value,
             "Investment Cost (Euro/MWel/yr)":   ann_cost_eur_mw,
@@ -192,17 +192,17 @@ def build_node_info_lookup(df_node_codes: pd.DataFrame) -> dict:
 def generate_new_profiles_from_nc(
     ds: xr.Dataset,
     starting_id: int,
-    year: int,
+    nexus_year: int,
 ) -> tuple:
     """
-    Generate one profile row per (node, bin) with P > 0 for a single year.
+    Generate one profile row per (node, bin) with P > 0 for one Nexus-E year.
 
     hourly_profile has the dims node × year × time × bin.
 
     Args:
         ds:          node_dict NetCDF dataset
         starting_id: first profile number to assign
-        year:        Nexus-E scenario year to select (also stored in 'year' column)
+        nexus_year:  Nexus-E year to select (also stored in the 'year' column)
 
     Returns:
         (df_profiles, next_starting_id)
@@ -215,7 +215,7 @@ def generate_new_profiles_from_nc(
     rows  = []
     profile_number = starting_id
 
-    hourly = ds["hourly_profile"].sel(year=year)   # → (node, time, bin)
+    hourly = ds["hourly_profile"].sel(year=nexus_year)   # → (node, time, bin)
 
     for node in nodes:
         for bin_idx in bins:
@@ -229,7 +229,7 @@ def generate_new_profiles_from_nc(
                 continue
             if len(profile) != HOURS_PER_YEAR:
                 raise ValueError(
-                    f"Profile length {len(profile)} ≠ {HOURS_PER_YEAR} for node={node}, bin={bin_idx}, year={year}"
+                    f"Profile length {len(profile)} ≠ {HOURS_PER_YEAR} for node={node}, bin={bin_idx}, year={nexus_year}"
                 )
 
             scaled  = profile * P
@@ -243,7 +243,7 @@ def generate_new_profiles_from_nc(
                 "Profile Number": profile_number,   # placeholder; renumbered after sort
                 "Name":           name,
                 "Country":        "CH",
-                "year":           year,
+                "year":           nexus_year,
                 "type":           "WindGen",
                 "resolution":     1,
                 "unit":           "MWh",
@@ -294,16 +294,16 @@ def generate_new_gens_rows(
 
     for _, row in df_profiles.iterrows():
         node_id = row["node"]
-        year    = int(row["year"])
+        nexus_year    = int(row["year"])
 
         if node_id not in node_info_lookup:
             logging.warning(f"Node {node_id} not in lookup — skipping gens row")
             continue
-        if year not in year_pairs_map:
-            logging.warning(f"Year {year} not in year_pairs_map — skipping gens row")
+        if nexus_year not in year_pairs_map:
+            logging.warning(f"Year {nexus_year} not in year_pairs_map — skipping gens row")
             continue
 
-        start_year, end_year = year_pairs_map[year]
+        start_year, end_year = year_pairs_map[nexus_year]
         year_cfg = year_config[start_year]
 
         gen_row = {
@@ -335,11 +335,11 @@ def generate_new_gens_rows(
 # Year helpers
 # =============================================================================
 
-def _build_year_pairs(years: list, end_years: dict) -> list:
+def _build_year_pairs(nexus_years: list, end_years: dict) -> list:
     pairs = []
-    for year in sorted(set(years)):
-        end = end_years.get(str(year), end_years.get(year, year + DEFAULT_END_YEAR_SPAN))
-        pairs.append((int(year), int(end)))
+    for nexus_year in sorted(set(nexus_years)):
+        end = end_years.get(str(nexus_year), end_years.get(nexus_year, nexus_year + DEFAULT_END_YEAR_SPAN))
+        pairs.append((int(nexus_year), int(end)))
     return pairs
 
 
@@ -366,20 +366,20 @@ def _process_single_nc(
 
     ds = xr.open_dataset(nc_path, decode_timedelta=False)
 
-    years_in_nc = sorted(int(y) for y in ds.coords["year"].values)
-    logging.info(f"Years in NC: {years_in_nc}")
+    nexus_years_in_nc = sorted(int(y) for y in ds.coords["year"].values)
+    logging.info(f"Years in NC: {nexus_years_in_nc}")
 
     # Generate profiles for every year in the NC
     all_profile_dfs = []
     starting_id = 1
-    for year in years_in_nc:
-        if year not in year_config:
-            logging.warning(f"Year {year} not in year_config — skipping")
+    for nexus_year in nexus_years_in_nc:
+        if nexus_year not in year_config:
+            logging.warning(f"Year {nexus_year} not in year_config — skipping")
             continue
-        df_year, starting_id = generate_new_profiles_from_nc(ds, starting_id, year)
+        df_year, starting_id = generate_new_profiles_from_nc(ds, starting_id, nexus_year)
         if not df_year.empty:
             all_profile_dfs.append(df_year)
-            logging.info(f"  year {year}: {len(df_year)} profile rows")
+            logging.info(f"  Nexus-E year {nexus_year}: {len(df_year)} profile rows")
 
     ds.close()
 
@@ -466,25 +466,25 @@ def main(config: PipelineConfig) -> None:
     node_info_lookup = build_node_info_lookup(df_node_codes)
 
     # Collect all unique years from the year coordinate of the NC files
-    years = []
+    nexus_years = []
     for nc_path in nc_files:
         try:
             ds_tmp = xr.open_dataset(nc_path, decode_timedelta=False)
-            years.extend(int(y) for y in ds_tmp.coords["year"].values)
+            nexus_years.extend(int(y) for y in ds_tmp.coords["year"].values)
             ds_tmp.close()
         except Exception as e:
-            logging.warning(f"Could not determine years from {nc_path.name}: {e}")
-    years = sorted(set(years))
-    logging.info(f"Nexus-E years to process: {years}")
+            logging.warning(f"Could not determine the years of {nc_path.name}: {e}")
+    nexus_years = sorted(set(nexus_years))
+    logging.info(f"Nexus-E years to process: {nexus_years}")
 
     year_config = _build_year_config(
         config.costs.data_dir,
-        years=tuple(years),
+        nexus_years=tuple(nexus_years),
         scenario=config.costs.cost_scenario,
     )
 
     # --- End-year mapping ---
-    year_pairs_list = _build_year_pairs(years, {})
+    year_pairs_list = _build_year_pairs(nexus_years, {})
     year_pairs_map  = {start: (start, end) for start, end in year_pairs_list}
     logging.info(f"Year ranges: {year_pairs_list}")
 
