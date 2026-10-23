@@ -224,9 +224,12 @@ def generate_new_profiles_from_nc(
             profile = hourly.sel(node=node, bin=bin_idx).values
 
             if np.isnan(P) or P <= 0:
-                continue
-            if profile is None or np.all(np.isnan(profile)) or np.all(profile == 0):
-                continue
+                continue   # no turbines in this (node, bin)
+            if np.isnan(profile).any() or np.all(profile == 0):
+                raise ValueError(
+                    f"Profile of node={node}, bin={bin_idx}, year={nexus_year} with {P} MW "
+                    f"is missing values or zero in every hour"
+                )
             if len(profile) != HOURS_PER_YEAR:
                 raise ValueError(
                     f"Profile length {len(profile)} ≠ {HOURS_PER_YEAR} for node={node}, bin={bin_idx}, year={nexus_year}"
@@ -297,11 +300,9 @@ def generate_new_gens_rows(
         nexus_year    = int(row["year"])
 
         if node_id not in node_info_lookup:
-            logging.warning(f"Node {node_id} not in lookup — skipping gens row")
-            continue
+            raise ValueError(f"Node {node_id} is not in the nodeCodes file")
         if nexus_year not in year_pairs_map:
-            logging.warning(f"Year {nexus_year} not in year_pairs_map — skipping gens row")
-            continue
+            raise ValueError(f"Year {nexus_year} has no start/end year pair")
 
         start_year, end_year = year_pairs_map[nexus_year]
         year_cfg = year_config[start_year]
@@ -373,9 +374,6 @@ def _process_single_nc(
     all_profile_dfs = []
     starting_id = 1
     for nexus_year in nexus_years_in_nc:
-        if nexus_year not in year_config:
-            logging.warning(f"Year {nexus_year} not in year_config — skipping")
-            continue
         df_year, starting_id = generate_new_profiles_from_nc(ds, starting_id, nexus_year)
         if not df_year.empty:
             all_profile_dfs.append(df_year)
@@ -384,8 +382,7 @@ def _process_single_nc(
     ds.close()
 
     if not all_profile_dfs:
-        logging.warning(f"No profiles generated for {nc_path.name}")
-        return
+        raise ValueError(f"No profiles with capacity in {nc_path.name}")
 
     df_profiles = pd.concat(all_profile_dfs, ignore_index=True)
 
@@ -405,9 +402,8 @@ def _process_single_nc(
     # --- Sort gens by (Gen_ID, start_year) and assign final GenNums ---
     # Since Gen_ID == profiles.Name and start_year == profiles.year,
     # the sort order matches profiles exactly → idProfile values are already correct.
-    if not df_gens.empty:
-        df_gens = df_gens.sort_values(["Gen_ID", "start_year"]).reset_index(drop=True)
-        df_gens["GenNum"] = range(1, len(df_gens) + 1)
+    df_gens = df_gens.sort_values(["Gen_ID", "start_year"]).reset_index(drop=True)
+    df_gens["GenNum"] = range(1, len(df_gens) + 1)
 
     profiles_path = os.path.join(nc_output_dir, "profiles.csv")
     gens_path     = os.path.join(nc_output_dir, "gens.csv")
@@ -416,9 +412,8 @@ def _process_single_nc(
     df_profiles_out.to_csv(profiles_path, index=False, encoding="utf-8-sig", chunksize=100_000)
     logging.info(f"Saved profiles: {profiles_path}")
 
-    if not df_gens.empty:
-        gens_out = apply_db_format_gens(df_gens)
-        gens_out.to_csv(gens_path, index=False, encoding="utf-8-sig")
+    gens_out = apply_db_format_gens(df_gens)
+    gens_out.to_csv(gens_path, index=False, encoding="utf-8-sig")
     logging.info(f"Saved gens:     {gens_path}")
 
 
@@ -468,12 +463,8 @@ def main(config: PipelineConfig) -> None:
     # Collect all unique years from the year coordinate of the NC files
     nexus_years = []
     for nc_path in nc_files:
-        try:
-            ds_tmp = xr.open_dataset(nc_path, decode_timedelta=False)
+        with xr.open_dataset(nc_path, decode_timedelta=False) as ds_tmp:
             nexus_years.extend(int(y) for y in ds_tmp.coords["year"].values)
-            ds_tmp.close()
-        except Exception as e:
-            logging.warning(f"Could not determine the years of {nc_path.name}: {e}")
     nexus_years = sorted(set(nexus_years))
     logging.info(f"Nexus-E years to process: {nexus_years}")
 

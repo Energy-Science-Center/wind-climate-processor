@@ -126,6 +126,15 @@ class TestGenerateNewProfilesFromNc:
         assert row["SUM"] == pytest.approx(2.35 * 8760)
         assert next_id == 2
 
+    @pytest.mark.parametrize("profile_cf", [np.nan, 0.0])
+    def test_capacity_with_missing_or_all_zero_profile_raises(self, profile_cf):
+        # Arrange: (N1, cat1) has 4.7 MW but no usable profile
+        dataset = _node_dataset(profile_cf=profile_cf)
+
+        # Act & Assert
+        with pytest.raises(ValueError):
+            generate_new_profiles_from_nc(dataset, starting_id=1, nexus_year=2030)
+
     def test_profile_not_8760_hours_raises(self):
         # Arrange
         dataset = _node_dataset(profile_cf=0.5, n_hours=8784)
@@ -155,6 +164,15 @@ class TestGenerateNewGensRows:
         assert (row["start_year"], row["end_year (50yrNucl)"]) == (2030, 2039)
         assert row["P_gen_max in 2015 (MW)"] == 4.7
         assert row["Country"] == "CH"
+
+    def test_node_missing_in_node_codes_raises(self):
+        # Arrange
+        profiles = pd.DataFrame({"Profile Number": [1], "Name": ["any_name"], "node": ["any_unknown_node"],
+                                 "year": [2030], "P": [4.7]})
+
+        # Act & Assert
+        with pytest.raises(ValueError):
+            generate_new_gens_rows(profiles, {}, {}, {}, {2030: (2030, 2039)})
 
 
 class TestBuildYearPairs:
