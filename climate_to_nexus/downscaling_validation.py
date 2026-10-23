@@ -45,6 +45,7 @@ import xarray as xr
 from rasterio.enums import Resampling
 from scipy.spatial import cKDTree
 
+from climate_to_nexus.config import PipelineConfig
 from climate_to_nexus.constants import (
     DOWNSCALED_FILE_NAME,
     DOWNSCALING_DIAGNOSTIC_FILE_NAME,
@@ -58,19 +59,6 @@ logging.basicConfig(
 )
 log = logging.getLogger(__name__)
 
-
-def _deep_merge(base: dict, overrides: dict) -> dict:
-    for k, v in overrides.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
-            _deep_merge(base[k], v)
-        else:
-            base[k] = v
-    return base
-
-
-# =============================================================================
-# Diagnostic 1 — temporal means NC
-# =============================================================================
 
 def _save_means_diagnostic(
     obs_valid: xr.DataArray,
@@ -174,22 +162,12 @@ def _save_annual_mean_diagnostics(
 # Main
 # =============================================================================
 
-def main(overrides: dict = None) -> None:
-    config = {}
-    if overrides:
-        _deep_merge(config, overrides)
-
-    proc = config.get("processing", {})
-    paths = config.get("paths", {})
-
-    scenarios = proc.get("scenarios") or [proc.get("rcp", "rcp85")]
-    year_map = config.get("year_map", {})
-    target_years_default = proc.get("target_years", [2030])
-
-    wind_downscaled_dir = paths.get("wind_downscaled_dir", "data/1_inputs/climate_wind/downscaled_data")
-    wind_historical_nc_dir = paths.get("wind_historical_nc_dir", "data/1_inputs/climate_wind/historical_1h_265m")
-    wind_historical_tif_dir = paths.get("wind_historical_tif_dir", "data/1_inputs/climate_wind/historical_1h_265m_tif")
-    out_dir = paths.get("downscaling_validation_dir", "data/2_intermediate_files/wind/downscaling_validation")
+def main(config: PipelineConfig) -> None:
+    """Write the downscaling diagnostics (means NetCDF, annual mean TIFs, stats CSV, histogram) per RCP and climate year."""
+    wind_downscaled_dir = config.paths.wind_downscaled_dir
+    wind_historical_nc_dir = config.paths.wind_historical_nc_dir
+    wind_historical_tif_dir = config.paths.wind_historical_tif_dir
+    out_dir = config.paths.downscaling_validation_dir
     os.makedirs(out_dir, exist_ok=True)
 
     # One representative TIF from the historical TIF dir — used as reference grid for resampling
@@ -200,9 +178,9 @@ def main(overrides: dict = None) -> None:
 
     wind_historical_nc_path = os.path.join(wind_historical_nc_dir, WINDTOPO_NC_FILE_NAME)
 
-    for rcp in scenarios:
-        target_years = sorted(set(year_map[rcp].values())) if rcp in year_map else target_years_default
-        log.info(f"Validating {rcp}: years={target_years}")
+    for rcp in config.processing.rcps:
+        climate_years = sorted(set(config.year_map[rcp].values()))
+        log.info(f"Validating {rcp}: climate years={climate_years}")
 
         model_target_path = os.path.join(wind_historical_nc_dir, MODEL_TARGET_HOURLY_FILE_NAME.format(rcp=rcp))
 
@@ -236,14 +214,14 @@ def main(overrides: dict = None) -> None:
                      .isel(pixel=valid_pixel_indices)
                      .reset_index("pixel"))
 
-        for year in target_years:
-            log.info(f"  Year {year}...")
-            downscaled_nc = os.path.join(wind_downscaled_dir, DOWNSCALED_FILE_NAME.format(rcp=rcp, climate_year=year))
+        for climate_year in climate_years:
+            log.info(f"  Year {climate_year}...")
+            downscaled_nc = os.path.join(wind_downscaled_dir, DOWNSCALED_FILE_NAME.format(rcp=rcp, climate_year=climate_year))
             if not os.path.exists(downscaled_nc):
                 log.warning(f"  Downscaled NC not found, skipping: {downscaled_nc}")
                 continue
 
-            # Load corrected and simp for this year
+            # Load corrected and simp for this climate_year
             ds_corrected = xr.open_dataset(downscaled_nc)
             corrected_da = ds_corrected["wind100m"]
             corrected_valid = (corrected_da.stack(pixel=("lat", "lon"))
@@ -253,7 +231,7 @@ def main(overrides: dict = None) -> None:
             wind_targets = xr.open_dataset(
                 os.path.join(wind_historical_nc_dir, MODEL_TARGET_HOURLY_FILE_NAME.format(rcp=rcp))
             )
-            simp_raw = wind_targets.sel(time=wind_targets.time.dt.year == year)
+            simp_raw = wind_targets.sel(time=wind_targets.time.dt.year == climate_year)
             nn_row, nn_col = np.unravel_index(nn_idx, sim_lats_2d.shape)
 
             def _remap_to_valid(climate_da):
@@ -267,10 +245,10 @@ def main(overrides: dict = None) -> None:
 
             _save_means_diagnostic(
                 obs_valid, simp_valid, corrected_valid,
-                obs_da, row_idx, col_idx, rcp, year, out_dir,
+                obs_da, row_idx, col_idx, rcp, climate_year, out_dir,
             )
 
-            _save_annual_mean_diagnostics(downscaled_nc, ref_tif, rcp, year, out_dir)
+            _save_annual_mean_diagnostics(downscaled_nc, ref_tif, rcp, climate_year, out_dir)
 
             ds_corrected.close()
             wind_targets.close()
@@ -280,6 +258,3 @@ def main(overrides: dict = None) -> None:
 
     log.info(f"Validation complete. Outputs in: {out_dir}")
 
-
-if __name__ == "__main__":
-    main()
