@@ -580,7 +580,7 @@ class NodeDictClimate:
                 "Aggregated wind energy profiles and metrics per node, "
                 "Nexus-E scenario year, and CF bin"
             ),
-            "mask_name":      base_name,
+            "placement_name": base_name,   # dataset name combined_{mask_name}_{rcp}; key kept for existing readers
             "created":             pd.Timestamp.now().isoformat(),
             "source":              "wind_node_nc_climate",
             "turbine_capacity_MW": self.turbine_capacity_mw,

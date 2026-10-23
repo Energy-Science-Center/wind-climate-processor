@@ -72,7 +72,7 @@ def get_array_differences(name: str, reference: np.ndarray, new: np.ndarray, rto
 
 def compare_netcdf(reference_path: Path, new_path: Path, rtol: float) -> list[str]:
     """Compare variables, coordinates and dataset attributes of two NetCDF files."""
-    with xr.open_dataset(reference_path) as reference, xr.open_dataset(new_path) as new:
+    with xr.open_dataset(reference_path, decode_timedelta=False) as reference, \n            xr.open_dataset(new_path, decode_timedelta=False) as new:
         differences = []
         if set(reference.variables) != set(new.variables):
             differences.append(f"variables {sorted(reference.variables)} -> {sorted(new.variables)}")
