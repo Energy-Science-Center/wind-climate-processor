@@ -1,12 +1,12 @@
 import os
 import time
-from pathlib import Path
 
 import numpy as np
 import dask
 import xarray as xr
 from dask.diagnostics import ProgressBar
 
+from climate_to_nexus.config import PipelineConfig
 from climate_to_nexus.constants import (
     CAPACITY_FACTOR_FILE_NAME,
     CAPACITY_FACTOR_YEAR_FILE_NAME,
@@ -29,33 +29,18 @@ def get_nc_encoding(sizes: dict[str, int]) -> dict:
     }
 
 
-def _deep_merge(base: dict, overrides: dict) -> dict:
-    for k, v in overrides.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
-            _deep_merge(base[k], v)
-        else:
-            base[k] = v
-    return base
-
-
-def main(overrides: dict = None):
-    config = {}
-    if overrides:
-        _deep_merge(config, overrides)
-
-    scenarios = config.get("processing", {}).get("scenarios", ["rcp85"])
-    paths = config.get("paths", {})
-    wind_downscaled_dir = Path(paths.get("wind_downscaled_dir", "data/1_inputs/climate_wind/downscaled_data"))
-    wind_capacity_factor_dir = Path(paths.get("wind_capacity_factor_dir", "data/1_inputs/climate_wind/capacity_factor_1h_250m"))
+def main(config: PipelineConfig) -> None:
+    """Write hourly capacity factors per RCP and climate year, then merge the years into one NetCDF per RCP."""
+    wind_downscaled_dir = config.paths.wind_downscaled_dir
+    wind_capacity_factor_dir = config.paths.wind_capacity_factor_dir
 
     os.environ["OMP_NUM_THREADS"] = os.environ.get("OMP_NUM_THREADS", "1")
     os.environ["MKL_NUM_THREADS"] = os.environ.get("MKL_NUM_THREADS", "1")
     os.environ["OPENBLAS_NUM_THREADS"] = os.environ.get("OPENBLAS_NUM_THREADS", "1")
     os.environ["NUMEXPR_NUM_THREADS"] = os.environ.get("NUMEXPR_NUM_THREADS", "1")
 
-    perf = config.get("performance", {})
-    dask_workers = perf.get("dask_num_workers", 4)
-    dask_threads = perf.get("dask_threads_per_worker", 9)
+    dask_workers = config.performance.dask_num_workers
+    dask_threads = config.performance.dask_threads_per_worker
     dask.config.set({"logging.distributed": "error"})
     dask.config.set(num_workers=dask_workers, threads_per_worker=dask_threads)
     dask.config.set({"array.chunk-size": "400MiB"})
@@ -67,49 +52,36 @@ def main(overrides: dict = None):
         turbine: compute_smooth_power_curve(turbine) for turbine in CH_TURBINES
     }
 
-    turbine_type = config.get("processing", {}).get("turbine_type", "E-92/2350")
+    turbine_type = config.processing.turbine_type
     var_name = turbine_type.replace("/", "_")
     wind_capacity_factor_dir.mkdir(parents=True, exist_ok=True)
 
-    # year_map flows in from run_pipeline.toml overrides: {rcp: {nexus_year_str: actual_year}}
-    year_map = config.get("year_map", {})
-
-    def _target_years_for(rcp: str) -> list:
-        """Return sorted actual source years for this scenario.
-        Uses year_map when available (pipeline mode); falls back to
-        globbing existing input files (standalone mode)."""
-        if rcp in year_map:
-            return sorted(set(year_map[rcp].values()))
-        per_year_files = sorted(wind_downscaled_dir.glob(
-            DOWNSCALED_FILE_NAME.format(rcp=rcp, climate_year="*")))
-        return [int(p.stem.split("_")[-1]) for p in per_year_files]
-
-    for climate_scenario in scenarios:
-        target_years = _target_years_for(climate_scenario)
-        if not target_years:
-            print(f"No target years found for {climate_scenario}. Skipping.")
+    for rcp in config.processing.rcps:
+        climate_years = sorted(set(config.year_map[rcp].values()))
+        if not climate_years:
+            print(f"No climate years found for {rcp}. Skipping.")
             continue
 
-        print(f"\nScenario {climate_scenario}: target years = {target_years}")
+        print(f"\nRCP {rcp}: climate years = {climate_years}")
 
-        # ── Per-year pass ─────────────────────────────────────────────────────
+        # ── Per-year pass ─────────────────────────────────────────────────────────────
         # Process one year at a time to stay memory-safe.
         # Skip years whose per-year output file already exists.
-        for year in target_years:
+        for climate_year in climate_years:
             per_year_path = wind_capacity_factor_dir / \
-                CAPACITY_FACTOR_YEAR_FILE_NAME.format(rcp=climate_scenario, climate_year=year)
+                CAPACITY_FACTOR_YEAR_FILE_NAME.format(rcp=rcp, climate_year=climate_year)
 
             if per_year_path.exists():
-                print(f"  SKIP {climate_scenario} {year} — {per_year_path.name} already exists")
+                print(f"  SKIP {rcp} {climate_year} — {per_year_path.name} already exists")
                 continue
 
             in_path = wind_downscaled_dir / \
-                DOWNSCALED_FILE_NAME.format(rcp=climate_scenario, climate_year=year)
+                DOWNSCALED_FILE_NAME.format(rcp=rcp, climate_year=climate_year)
             if not in_path.exists():
-                print(f"  SKIP {climate_scenario} {year} — input not found: {in_path.name}")
+                print(f"  SKIP {rcp} {climate_year} — input not found: {in_path.name}")
                 continue
 
-            print(f"\n  Processing {climate_scenario} {year} …")
+            print(f"\n  Processing {rcp} {climate_year} …")
             ds_wind = xr.open_dataset(in_path).chunk(BC_SUBDAILY_CHUNKS)
             wind_var = list(ds_wind.data_vars.keys())[0]
 
@@ -165,12 +137,12 @@ def main(overrides: dict = None):
         # (i.e. a new year was just added).  Uses dask streaming so all years
         # are never loaded into RAM simultaneously.
         all_per_year = sorted(wind_capacity_factor_dir.glob(
-            CAPACITY_FACTOR_YEAR_FILE_NAME.format(rcp=climate_scenario, climate_year="*")))
+            CAPACITY_FACTOR_YEAR_FILE_NAME.format(rcp=rcp, climate_year="*")))
         if not all_per_year:
-            print(f"  No per-year output files found for {climate_scenario} — nothing to merge.")
+            print(f"  No per-year output files found for {rcp} — nothing to merge.")
             continue
 
-        merged_path  = wind_capacity_factor_dir / CAPACITY_FACTOR_FILE_NAME.format(rcp=climate_scenario)
+        merged_path  = wind_capacity_factor_dir / CAPACITY_FACTOR_FILE_NAME.format(rcp=rcp)
         merged_mtime = merged_path.stat().st_mtime if merged_path.exists() else 0
         needs_merge  = any(p.stat().st_mtime > merged_mtime for p in all_per_year)
 
@@ -190,7 +162,3 @@ def main(overrides: dict = None):
         (time.time() - time_start) / 60,
         " minutes.",
     )
-
-
-if __name__ == "__main__":
-    main()

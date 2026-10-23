@@ -221,7 +221,7 @@ def main(config: PipelineConfig) -> None:
                 log.warning(f"  Downscaled NC not found, skipping: {downscaled_nc}")
                 continue
 
-            # Load corrected and simp for this climate_year
+            # Load corrected and simp for this climate year
             ds_corrected = xr.open_dataset(downscaled_nc)
             corrected_da = ds_corrected["wind100m"]
             corrected_valid = (corrected_da.stack(pixel=("lat", "lon"))
