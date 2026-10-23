@@ -46,12 +46,7 @@ from pyproj import Transformer
 from shapely.geometry import Point
 from scipy.spatial import KDTree
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
-
-try:
-    import tomllib          # Python 3.11+
-except ModuleNotFoundError:
-    import tomli as tomllib  # pip install tomli
+from typing import List, Optional, Tuple
 
 
 # =============================================================================
@@ -161,7 +156,6 @@ class WindTurbinePlacement:
             if len(arrays) == 1:
                 da_combined = arrays[0]
             else:
-                import xarray as xr
                 da_combined = xr.concat(arrays, dim="rcp").mean(dim="rcp")
                 da_combined = da_combined.rio.write_crs(arrays[0].rio.crs)
 
@@ -275,13 +269,10 @@ class WindTurbinePlacement:
 
     def _compute_climate_cf_mean_tif(self, rcp: str, out_tif_path: str) -> None:
         """
-        Load climate capacity factor NC for *rcp* (zarr fallback), crop to Switzerland,
+        Load climate capacity factor NC for *rcp*, crop to Switzerland,
         compute temporal mean, and save as a GeoTIFF.
         """
-        paths = self.config["paths"]
-        cf_dir = paths["wind_capacity_factor_dir"]
-        nc_path = os.path.join(cf_dir, f"wind_power_{rcp}.nc")
-        zarr_path = os.path.join(cf_dir, f"wind_power_{rcp}.zarr")
+        nc_path = os.path.join(self.config["paths"]["wind_capacity_factor_dir"], f"wind_power_{rcp}.nc")
 
         logging.info(f"[compute_climate_cf_mean_tif] rcp={rcp}")
         logging.info(f"  output: {out_tif_path}")
@@ -290,12 +281,8 @@ class WindTurbinePlacement:
         lat_min, lat_max, lon_min, lon_max = self._get_windtopo_bounds()
 
         # 2. Open lazily
-        if os.path.exists(nc_path):
-            logging.info(f"  nc:   {nc_path}")
-            ds = xr.open_dataset(nc_path, chunks={})
-        else:
-            logging.info(f"  zarr: {zarr_path}")
-            ds = xr.open_zarr(zarr_path, chunks={})
+        logging.info(f"  nc:   {nc_path}")
+        ds = xr.open_dataset(nc_path, chunks={})
         var_name = list(ds.data_vars)[0]
         da = ds[var_name]
         logging.info(f"  Dataset shape: {da.shape}")
@@ -352,10 +339,6 @@ class WindTurbinePlacement:
         ref_paths = list(Path(placement_masks_dir).glob("*.tif")) + list(
             Path(placement_masks_dir).glob("*.tiff")
         )
-        if not ref_paths:
-            logging.warning("No placement mask found for resolution reference — skipping resample")
-            return mean_tif_path
-
         ref_path = ref_paths[0]
         logging.info(f"Resampling CF TIF to placement mask resolution (ref: {ref_path.name})")
 
@@ -514,10 +497,6 @@ class WindTurbinePlacement:
         logging.info(f"Processing mask: {mask_name}")
         logging.info("=" * 70)
 
-        if not os.path.exists(mask_path):
-            logging.error(f"Mask file not found: {mask_path}")
-            return None, None
-
         mask_da = self._load_mask_raster(mask_path, self.wind_raster)
         grid_cells, cf_values = self._extract_valid_cells(mask_da)
 
@@ -639,14 +618,6 @@ class WindTurbinePlacement:
         path = os.path.join(out_dir, f"turbine_placement_{mask_name}.geojson")
         gdf_placed.to_file(path, driver="GeoJSON")
         logging.info(f"Saved GeoJSON: {path}")
-
-    def _save_validation(
-        self, mask_name: str, rcp: str, df_summary: pd.DataFrame
-    ) -> None:
-        out_dir = os.path.join(self.config["paths"]["turbine_placement_validation_dir"], rcp)
-        path = os.path.join(out_dir, f"validation_{mask_name}.xlsx")
-        df_summary.to_excel(path, index=False)
-        logging.info(f"Saved validation: {path}")
 
     def _save_combined_validation(self, rcp: str) -> None:
         if not self.all_summaries:
