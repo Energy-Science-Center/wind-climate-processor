@@ -30,6 +30,7 @@ import pandas as pd
 import xarray as xr
 
 from climate_to_nexus.column_map import apply_db_format_gens, apply_db_format_profiles
+from climate_to_nexus.config import PipelineConfig
 from climate_to_nexus.constants import COMBINED_PLACEMENT_NAME, GENERATOR_NAME, HOURS_PER_YEAR, NODE_NC_PREFIX
 
 
@@ -38,92 +39,13 @@ logging.basicConfig(
 )
 
 # =============================================================================
-# Defaults (overridden by TOML)
+# Cost data selection
 # =============================================================================
 
-DEFAULT_COST_SCENARIO   = "Reference"
-DEFAULT_COST_TECHNOLOGY = "WindOn"
-DEFAULT_COST_SIZE       = ""
+# Rows of the nexus-e cost tables used for onshore wind; size "" = the rows without a size class.
+COST_TECHNOLOGY = "WindOn"
+COST_SIZE       = ""
 DEFAULT_END_YEAR_SPAN   = 9
-
-
-# =============================================================================
-# Configuration
-# =============================================================================
-
-def _deep_merge(base: dict, overrides: dict) -> dict:
-    """Recursively merge overrides into base (in-place). Returns base."""
-    for k, v in overrides.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
-            _deep_merge(base[k], v)
-        else:
-            base[k] = v
-    return base
-
-
-# =============================================================================
-# Strgrid path resolver
-# =============================================================================
-
-def _resolve_strgrid_paths(config: dict) -> None:
-    """
-    Resolve node_codes (and voronoi_shp) from strgrid_dir + strgrid version,
-    and inject them into config["paths"] in-place.
-
-    Expected folder layout under strgrid_dir:
-        strgird{year}/
-            nodeCodes_strgrid{year}.xlsx
-            strgird{year}_shp/
-                *.shp
-
-    processing.strgrid must be "strgrid2017" or "strgrid2040".
-    """
-    strgrid = config.get("processing", {}).get("strgrid")
-    if not strgrid:
-        return
-
-    strgrid_dir = config.get("paths", {}).get("strgrid_dir")
-    if not strgrid_dir:
-        raise ValueError(
-            "processing.strgrid is set but paths.strgrid_dir is missing in config"
-        )
-
-    year = strgrid.replace("strgrid", "")           # "2017" or "2040"
-    subfolder  = Path(strgrid_dir) / f"strgird{year}"
-    shp_folder = subfolder / f"strgird{year}_shp"
-    node_codes = subfolder / f"nodeCodes_strgrid{year}.xlsx"
-
-    # Voronoi shapefile
-    shp_files = list(shp_folder.glob("*.shp")) if shp_folder.exists() else []
-    if not shp_files:
-        raise FileNotFoundError(
-            f"Voronoi shapefile not found for strgrid='{strgrid}'.\n"
-            f"  Looked in:        {shp_folder}\n"
-            f"  Expected pattern: *.shp"
-        )
-
-    # nodeCodes
-    if not node_codes.exists():
-        raise FileNotFoundError(
-            f"nodeCodes file not found for strgrid='{strgrid}'.\n"
-            f"  Looked in:      {subfolder}\n"
-            f"  Expected name:  nodeCodes_strgrid{year}.xlsx"
-        )
-
-    config.setdefault("paths", {})
-    config["paths"]["voronoi_shp"] = str(shp_files[0])
-    config["paths"]["node_codes"]  = str(node_codes)
-    logging.info(f"strgrid='{strgrid}': voronoi_shp → {shp_files[0].name}")
-    logging.info(f"strgrid='{strgrid}': node_codes  → {node_codes.name}")
-
-    # Node-level outputs are specific to this strgrid version — append it as
-    # the final path segment so different strgrid runs never overwrite each other.
-    # run_pipeline.py shares one [paths] dict across stages, so this must be
-    # idempotent against being called more than once on the same dict.
-    for key in ("node_nc_dir", "nexuse_csv_dir"):
-        base_dir = config["paths"].get(key)
-        if base_dir and Path(base_dir).name != strgrid:
-            config["paths"][key] = str(Path(base_dir) / strgrid)
 
 
 # =============================================================================
@@ -169,9 +91,9 @@ def _calculate_annualized_costs(df_inv, df_ann, currency_conversion) -> pd.DataF
 def _build_year_config(
     cost_data_dir: Path,
     years: tuple,
-    technology: str = DEFAULT_COST_TECHNOLOGY,
-    scenario: str = DEFAULT_COST_SCENARIO,
-    size: str = DEFAULT_COST_SIZE,
+    scenario: str,
+    technology: str = COST_TECHNOLOGY,
+    size: str = COST_SIZE,
     ic_lookup: str = None,
 ) -> dict:
     df_inv, df_ann, df_fom, currency_conversion = _read_cost_data(cost_data_dir)
@@ -504,21 +426,14 @@ def _process_single_nc(
 # Main
 # =============================================================================
 
-def main(overrides: dict = None) -> None:
-    config = {}
-    if overrides:
-        _deep_merge(config, overrides)
-    _resolve_strgrid_paths(config)
-
+def main(config: PipelineConfig) -> None:
+    """Write profiles.csv and gens.csv for every node NetCDF of the configured strgrid."""
     # --- NC folder ---
-    paths_cfg = config.get("paths", {})
-    node_nc_dir = paths_cfg.get("node_nc_dir")
-    if not node_nc_dir:
-        raise ValueError("Missing paths.node_nc_dir in TOML config")
-    nc_files = sorted(Path(node_nc_dir).glob(f"{NODE_NC_PREFIX}*.nc"))
+    node_nc_dir = config.node_nc_output_dir
+    nc_files = sorted(node_nc_dir.glob(f"{NODE_NC_PREFIX}*.nc"))
     if not nc_files:
         raise ValueError(f"No {NODE_NC_PREFIX}*.nc files found in: {node_nc_dir}")
-    allowed_masks = config.get("processing", {}).get("placement_masks")
+    allowed_masks = config.processing.placement_masks
     if allowed_masks:
         nc_files = [
             f for f in nc_files
@@ -532,31 +447,23 @@ def main(overrides: dict = None) -> None:
         logging.info(f"Found {len(nc_files)} NC files")
 
     # --- Output directory ---
-    output_dir = paths_cfg.get("nexuse_csv_dir")
-    if not output_dir:
-        raise ValueError("Missing paths.nexuse_csv_dir in TOML config")
+    output_dir = config.nexuse_csv_output_dir
     os.makedirs(output_dir, exist_ok=True)
 
     # --- Templates ---
-    template_file_gens  = paths_cfg.get("gensTemplate")
-    template_file_nodes = paths_cfg.get("node_codes")
-    if not template_file_gens or not Path(template_file_gens).exists():
-        raise FileNotFoundError(f"gensTemplate not found: {template_file_gens}")
-    if not template_file_nodes or not Path(template_file_nodes).exists():
-        raise FileNotFoundError(f"node_codes not found: {template_file_nodes}")
+    template_file_gens  = config.paths.gens_template
+    template_file_nodes = config.node_codes_file
+    if not template_file_gens.exists():
+        raise FileNotFoundError(f"gens_template not found: {template_file_gens}")
+    if not template_file_nodes.exists():
+        raise FileNotFoundError(
+            f"nodeCodes file not found for strgrid='{config.processing.strgrid}': {template_file_nodes}"
+        )
 
     logging.info("Loading templates...")
     df_gens_template = pd.read_csv(template_file_gens, delimiter=";")
     df_node_codes    = pd.read_excel(template_file_nodes, sheet_name="Sheet1")
     node_info_lookup = build_node_info_lookup(df_node_codes)
-
-    # --- Cost configuration ---
-    costs_cfg = config.get("costs", {})
-    cost_data_dir = Path(costs_cfg.get("data_dir", "cost_data"))
-    cost_scenario = costs_cfg.get("cost_scenario", DEFAULT_COST_SCENARIO)
-    cost_tech     = costs_cfg.get("technology", DEFAULT_COST_TECHNOLOGY)
-    cost_size     = costs_cfg.get("size", DEFAULT_COST_SIZE)
-    ic_lookup     = costs_cfg.get("ic_lookup", cost_tech)
 
     # Collect all unique years from the year coordinate of the NC files
     years = []
@@ -571,17 +478,13 @@ def main(overrides: dict = None) -> None:
     logging.info(f"Nexus-E years to process: {years}")
 
     year_config = _build_year_config(
-        cost_data_dir,
-        technology=cost_tech,
-        scenario=cost_scenario,
-        size=cost_size,
+        config.costs.data_dir,
         years=tuple(years),
-        ic_lookup=ic_lookup,
+        scenario=config.costs.cost_scenario,
     )
 
     # --- End-year mapping ---
-    end_years_cfg = config.get("end_years", {})
-    year_pairs_list = _build_year_pairs(years, end_years_cfg)
+    year_pairs_list = _build_year_pairs(years, {})
     year_pairs_map  = {start: (start, end) for start, end in year_pairs_list}
     logging.info(f"Year ranges: {year_pairs_list}")
 
@@ -613,7 +516,3 @@ def main(overrides: dict = None) -> None:
             + "\n".join(f"  - {f}" for f in failed_files)
         )
     logging.info(f"Done. {n_ok}/{len(nc_files)} NC files processed successfully.")
-
-
-if __name__ == "__main__":
-    main()

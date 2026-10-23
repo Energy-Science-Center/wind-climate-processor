@@ -54,7 +54,7 @@ class TestBuildYearConfig:
         _write_cost_data(tmp_path, fom_percent=2.0, fom_absolute=None)
 
         # Act
-        year_config = _build_year_config(tmp_path, years=(2030,))
+        year_config = _build_year_config(tmp_path, years=(2030,), scenario="Reference")
 
         # Assert
         costs = year_config[2030]
@@ -67,7 +67,7 @@ class TestBuildYearConfig:
         _write_cost_data(tmp_path, fom_percent=2.0, fom_absolute=15.0)
 
         # Act
-        year_config = _build_year_config(tmp_path, years=(2030,))
+        year_config = _build_year_config(tmp_path, years=(2030,), scenario="Reference")
 
         # Assert: 15 EUR/kW/yr = 15,000 EUR/MW/yr
         assert year_config[2030]["Fixed O&M Costs (Euro/MW/yr)"] == pytest.approx(15000.0)
@@ -78,7 +78,7 @@ class TestBuildYearConfig:
 
         # Act & Assert
         with pytest.raises(ValueError):
-            _build_year_config(tmp_path, years=(2040,))
+            _build_year_config(tmp_path, years=(2040,), scenario="Reference")
 
 
 def _node_dataset(profile_cf: float, n_hours: int = 8760) -> xr.Dataset:
