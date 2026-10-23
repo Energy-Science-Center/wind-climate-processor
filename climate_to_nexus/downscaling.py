@@ -46,8 +46,7 @@ def get_simulated_wind_data(rcp, climate_years, climate_3h_11km_dir):
 
 def interpolate_to_hourly(data_3h, year):
     """
-    Interpolate 3-hourly wind data to hourly resolution using cubic spline interpolation.
-    Supports 3D input: [time, lat, lon].
+    Interpolate 3-hourly wind speeds (time, lat, lon) to hourly with a cubic spline; negative results are set to 0.
     """
     target_time = pd.date_range(f"{year}-01-01", f"{year}-12-31T23:00", freq="h")
 
@@ -72,7 +71,8 @@ def interpolate_to_hourly(data_3h, year):
         bounds_error=False,
         fill_value="extrapolate"
     )
-    interpolated_flat = interpolator(target_coords)  # (new_time, n_pixels)
+    # A cubic spline overshoots around calm hours; wind speeds cannot be negative.
+    interpolated_flat = np.clip(interpolator(target_coords), 0.0, None)  # (new_time, n_pixels)
 
     # Reshape back to (new_time, lat, lon)
     new_shape = (len(target_time),) + orig_shape[1:]

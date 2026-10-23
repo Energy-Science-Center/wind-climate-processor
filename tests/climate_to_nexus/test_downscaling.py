@@ -58,6 +58,18 @@ class TestInterpolateToHourly:
         assert hourly.shape == (8760, 1, 1)
         np.testing.assert_allclose(hourly.values[:, 0, 0], np.arange(8760, dtype=float), atol=1e-6)
 
+    def test_overshoot_below_zero_is_clipped(self):
+        # Arrange: a calm hour between two strong ones makes the cubic spline go below 0
+        values = np.zeros(2920)
+        values[100:103] = [10.0, 0.0, 10.0]
+        three_hourly = self._three_hourly(values, 2030)
+
+        # Act
+        hourly = interpolate_to_hourly(three_hourly, 2030)
+
+        # Assert
+        assert hourly.values.min() == 0.0
+
     def test_given_three_hourly_values_are_kept(self):
         # Arrange
         values = 5 + 3 * np.sin(np.arange(2920) / 10)
