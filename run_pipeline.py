@@ -29,11 +29,6 @@ log = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = Path(__file__).parent / "modules_playlist" / "run_pipeline.toml"
 
-# Stages whose main() takes the PipelineConfig; the others still read get_legacy_overrides().
-STAGES_TAKING_CONFIG = {"observations", "downscaling", "downscaling_validation",
-                        "capacity_factors", "turbine_placement", "node_aggregation",
-                        "nexuse_export"}
-
 # A stage is skipped (and counted as failed) when its prerequisite failed in this run.
 STAGE_PREREQUISITES = {
     "downscaling":       "observations",
@@ -60,40 +55,6 @@ def get_single_mask_config(config: PipelineConfig) -> PipelineConfig:
     return dataclasses.replace(
         config, processing=dataclasses.replace(config.processing, placement_masks=(first_mask,))
     )
-
-
-def get_legacy_overrides(config: PipelineConfig) -> dict:
-    """Return the settings in the dict layout the stages still read (removed once every stage takes the config)."""
-    processing = config.processing
-    paths = {field.name: str(value) for field in dataclasses.fields(config.paths)
-             if (value := getattr(config.paths, field.name)) is not None}
-    paths["gensTemplate"] = paths.pop("gens_template")
-    paths["wind_topo_mask"] = paths.pop("windtopo_mask")
-    legacy_processing = {
-        "scenarios": list(processing.rcps),
-        "simh_years": list(processing.reference_years),
-        "n_percentiles": processing.n_percentiles,
-        "turbine_type": processing.turbine_type,
-        "turbine_capacity_MW": processing.turbine_capacity_mw,
-        "strgrid": processing.strgrid,
-        "single_mask": processing.single_mask,
-        "CF_threshold": processing.placement_cf_threshold,
-        "distance_threshold_m": processing.placement_min_distance_m,
-        "windtopo_full_year": processing.windtopo_full_year,
-        "downscaling_method": "pooled_percentile_qdm",
-    }
-    if processing.placement_masks:
-        legacy_processing["placement_masks"] = list(processing.placement_masks)
-    return {
-        "processing": legacy_processing,
-        "paths": paths,
-        "performance": dataclasses.asdict(config.performance),
-        "costs": {"data_dir": str(config.costs.data_dir), "cost_scenario": config.costs.cost_scenario},
-        "year_map": {rcp: {str(nexus_year): climate_year for nexus_year, climate_year in years.items()}
-                     for rcp, years in config.year_map.items()},
-        "year_source_override": {rcp: {str(nexus_year): climate_year for nexus_year, climate_year in years.items()}
-                                 for rcp, years in config.year_source_override.items()},
-    }
 
 
 def run_step(name: str, fn: Callable[[], None]) -> bool:
@@ -137,7 +98,6 @@ if __name__ == "__main__":
     log.info(f"Config: {args.config}")
 
     config = get_single_mask_config(read_config(args.config))
-    overrides = get_legacy_overrides(config)
 
     # In pipeline order; the names are the [run] flags.
     stages = {
@@ -157,8 +117,7 @@ if __name__ == "__main__":
         if prerequisite in failed_steps:
             log.error(f"Skipping {name} — prerequisite '{prerequisite}' failed")
             failed_steps.append(name)
-        elif not run_step(name, (lambda stage=stage_main: stage(config)) if name in STAGES_TAKING_CONFIG
-                          else (lambda stage=stage_main: stage(overrides=overrides))):
+        elif not run_step(name, lambda stage=stage_main: stage(config)):
             failed_steps.append(name)
 
     log.info("")

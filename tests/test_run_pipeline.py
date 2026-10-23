@@ -1,8 +1,7 @@
 import dataclasses
-from pathlib import Path
 
 from climate_to_nexus.config import get_config
-from run_pipeline import get_legacy_overrides, get_single_mask_config
+from run_pipeline import get_single_mask_config
 from tests.climate_to_nexus.test_config import PLAYLIST
 
 
@@ -33,15 +32,3 @@ class TestGetSingleMaskConfig:
 
         # Assert
         assert result is config
-
-
-class TestGetLegacyOverrides:
-    def test_old_key_names_are_restored_for_the_stages(self):
-        # Act
-        overrides = get_legacy_overrides(get_config(PLAYLIST))
-
-        # Assert
-        assert overrides["processing"]["scenarios"] == ["rcp26", "rcp85"]
-        assert overrides["processing"]["simh_years"] == [2016, 2035]
-        assert overrides["paths"]["gensTemplate"] == str(Path("data/gens_template"))
-        assert overrides["year_map"]["rcp85"] == {"2030": 2032, "2040": 2039, "2050": 2051}
