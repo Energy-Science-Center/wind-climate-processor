@@ -9,8 +9,8 @@ Exports node-level NetCDF files to Nexus-E profiles.csv and gens.csv.
 Follows the same structure as wind_node_nc_to_nexuse.py in s2z_BIO2NexusE.
 
 For each node_dict_*.nc file in nc_folder:
-- Year is parsed from the filename suffix: node_dict_{mask}_{rcp}_{nexus_year}.nc
-- hourly_profile (dims: node × time × bin) is scaled by installed capacity P
+- Years are read from the year coordinate (one file holds all Nexus-E years).
+- hourly_profile (dims: node × year × time × bin) is scaled by installed capacity P
   to produce 8760-hour MWh profiles.
 - Generator metadata rows are created from the node-info lookup and cost tables.
 - Outputs are written to output_dir/{nc_stem}/profiles.csv + gens.csv.
@@ -18,7 +18,7 @@ For each node_dict_*.nc file in nc_folder:
 Cost data (investment + FOM) is read from CSV files in costs.data_dir
 and annualized using WACC and lifetime parameters (same as BIO2NexusE).
 
-Configuration: modules_playlist/wind_node_nc_to_nexus_csv.toml
+Configuration: passed in by run_pipeline.py (modules_playlist/run_pipeline.toml)
 """
 
 import logging
@@ -31,11 +31,6 @@ import pandas as pd
 import xarray as xr
 
 from column_map import apply_db_format_gens, apply_db_format_profiles
-
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
 
 
 logging.basicConfig(
@@ -82,20 +77,12 @@ def _sanitize_df(df: pd.DataFrame) -> pd.DataFrame:
 DEFAULT_COST_SCENARIO   = "Reference"
 DEFAULT_COST_TECHNOLOGY = "WindOn"
 DEFAULT_COST_SIZE       = ""
-DEFAULT_COST_YEARS      = (2030, 2040, 2050)
 DEFAULT_END_YEAR_SPAN   = 9
 
 
 # =============================================================================
 # Configuration
 # =============================================================================
-
-def _load_config(config_path: Path) -> dict:
-    if not config_path or not Path(config_path).exists():
-        return {}
-    with open(config_path, "rb") as f:
-        return tomllib.load(f)
-
 
 def _deep_merge(base: dict, overrides: dict) -> dict:
     """Recursively merge overrides into base (in-place). Returns base."""
@@ -214,10 +201,10 @@ def _calculate_annualized_costs(df_inv, df_ann, currency_conversion) -> pd.DataF
 
 def _build_year_config(
     cost_data_dir: Path,
+    years: tuple,
     technology: str = DEFAULT_COST_TECHNOLOGY,
     scenario: str = DEFAULT_COST_SCENARIO,
     size: str = DEFAULT_COST_SIZE,
-    years: tuple = DEFAULT_COST_YEARS,
     ic_lookup: str = None,
 ) -> dict:
     df_inv, df_ann, df_fom, currency_conversion = _read_cost_data(cost_data_dir)
@@ -277,11 +264,7 @@ def _build_year_config(
 # Template helpers
 # =============================================================================
 
-def extract_template_values(
-    df_gens_template: pd.DataFrame,
-    year_config: dict,
-    years: list,
-) -> tuple:
+def extract_template_values(df_gens_template: pd.DataFrame) -> tuple[dict, list[str]]:
     """Extract reusable column values from the generator template CSV/DataFrame."""
     if df_gens_template.empty:
         raise ValueError("gensTemplate is empty")
@@ -300,7 +283,7 @@ def extract_template_values(
         if col not in exclude_cols
     }
 
-    return template_values, year_config, df_gens_template.columns.tolist()
+    return template_values, df_gens_template.columns.tolist()
 
 
 def build_node_info_lookup(df_node_codes: pd.DataFrame) -> dict:
@@ -325,8 +308,7 @@ def generate_new_profiles_from_nc(
     """
     Generate one profile row per (node, bin) with P > 0 for a single year.
 
-    Supports multi-year NCs (hourly_profile dims: node × year × time × bin)
-    as well as legacy single-year NCs (dims: node × time × bin).
+    hourly_profile has the dims node × year × time × bin.
 
     Args:
         ds:          node_dict NetCDF dataset
@@ -344,11 +326,7 @@ def generate_new_profiles_from_nc(
     rows  = []
     profile_number = starting_id
 
-    # Select the year slice from hourly_profile if the year dimension is present
-    if "year" in ds["hourly_profile"].dims:
-        hourly = ds["hourly_profile"].sel(year=year)   # → (node, time, bin)
-    else:
-        hourly = ds["hourly_profile"]                   # legacy: (node, time, bin)
+    hourly = ds["hourly_profile"].sel(year=year)   # → (node, time, bin)
 
     for node in nodes:
         for bin_idx in bins:
@@ -468,19 +446,6 @@ def generate_new_gens_rows(
 # Year helpers
 # =============================================================================
 
-def _parse_year_from_nc_name(nc_stem: str) -> int:
-    """
-    Extract Nexus-E year from NC filename stem.
-    Expected format: node_dict_{mask}_{rcp}_{nexus_year}
-    Returns the last integer token.
-    """
-    parts = nc_stem.split("_")
-    for part in reversed(parts):
-        if part.isdigit():
-            return int(part)
-    raise ValueError(f"Cannot parse year from NC filename: {nc_stem}")
-
-
 def _build_year_pairs(years: list, end_years: dict) -> list:
     pairs = []
     for year in sorted(set(years)):
@@ -503,11 +468,7 @@ def _process_single_nc(
     cols_order: list,
     output_format: str = "db-format",
 ) -> None:
-    """Process one NC file → profiles.csv + gens.csv in a named sub-folder.
-
-    Supports multi-year NCs (year dimension in the dataset) as well as legacy
-    single-year NCs (year parsed from filename).
-    """
+    """Process one multi-year NC file → profiles.csv + gens.csv in a named sub-folder."""
     nc_stem = nc_path.stem.replace("node_dict_", "")
     nc_output_dir = os.path.join(output_dir, nc_stem)
     os.makedirs(nc_output_dir, exist_ok=True)
@@ -518,13 +479,8 @@ def _process_single_nc(
 
     ds = xr.open_dataset(nc_path, decode_timedelta=False)
 
-    # Read years from NC coordinate if present, otherwise fall back to filename
-    if "year" in ds.dims:
-        years_in_nc = sorted(int(y) for y in ds.coords["year"].values)
-        logging.info(f"Years in NC: {years_in_nc}")
-    else:
-        years_in_nc = [_parse_year_from_nc_name(nc_path.stem)]
-        logging.info(f"Year from filename: {years_in_nc[0]}")
+    years_in_nc = sorted(int(y) for y in ds.coords["year"].values)
+    logging.info(f"Years in NC: {years_in_nc}")
 
     # Generate profiles for every year in the NC
     all_profile_dfs = []
@@ -592,8 +548,7 @@ def _process_single_nc(
 # =============================================================================
 
 def main(overrides: dict = None) -> None:
-    config_path = Path(__file__).parent / "modules_playlist" / "wind_node_nc_to_nexus_csv.toml"
-    config = _load_config(config_path)
+    config = {}
     if overrides:
         _deep_merge(config, overrides)
     _resolve_strgrid_paths(config)
@@ -648,15 +603,12 @@ def main(overrides: dict = None) -> None:
     cost_size     = costs_cfg.get("size", DEFAULT_COST_SIZE)
     ic_lookup     = costs_cfg.get("ic_lookup", cost_tech)
 
-    # Collect all unique years from NC files (year coordinate, or filename as fallback)
+    # Collect all unique years from the year coordinate of the NC files
     years = []
     for nc_path in nc_files:
         try:
             ds_tmp = xr.open_dataset(nc_path, decode_timedelta=False)
-            if "year" in ds_tmp.dims:
-                years.extend(int(y) for y in ds_tmp.coords["year"].values)
-            else:
-                years.append(_parse_year_from_nc_name(nc_path.stem))
+            years.extend(int(y) for y in ds_tmp.coords["year"].values)
             ds_tmp.close()
         except Exception as e:
             logging.warning(f"Could not determine years from {nc_path.name}: {e}")
@@ -681,9 +633,7 @@ def main(overrides: dict = None) -> None:
     logging.info(f"Year ranges: {year_pairs_list}")
 
     # --- Template values + column order ---
-    template_values, year_config, cols_order = extract_template_values(
-        df_gens_template, year_config, years
-    )
+    template_values, cols_order = extract_template_values(df_gens_template)
 
     # --- Process each NC file ---
     n_ok = 0

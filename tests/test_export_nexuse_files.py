@@ -9,7 +9,6 @@ from export_nexuse_files import (
     _build_year_config,
     _build_year_pairs,
     _calculate_annualized_costs,
-    _parse_year_from_nc_name,
     generate_new_gens_rows,
     generate_new_profiles_from_nc,
 )
@@ -138,18 +137,6 @@ class TestGenerateNewGensRows:
         assert (row["start_year"], row["end_year (50yrNucl)"]) == (2030, 2039)
         assert row["P_gen_max in 2015 (MW)"] == 4.7
         assert row["Country"] == "CH"
-
-
-class TestParseYearFromNcName:
-    @pytest.mark.parametrize("stem", ["node_dict_base_rcp26_2030", "node_dict_30_bio_rcp26_2030"])
-    def test_last_number_is_the_year(self, stem):
-        # Act & Assert
-        assert _parse_year_from_nc_name(stem) == 2030
-
-    def test_name_without_number_raises(self):
-        # Act & Assert
-        with pytest.raises(ValueError):
-            _parse_year_from_nc_name("node_dict_any_name_without_year")
 
 
 class TestBuildYearPairs:
