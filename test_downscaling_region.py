@@ -38,14 +38,14 @@ from scipy.spatial import cKDTree
 
 import tomllib
 
-from wind_bias_correction import (
+from climate_to_nexus.downscaling import (
     _drop_feb29,
     apply_delta_quantile_mapping,
     apply_pooled_percentile_qdm,
     build_pooled_simh,
     interpolate_to_hourly,
 )
-from wind_turbine_utils import compute_smooth_power_curve, compute_wind_power
+from climate_to_nexus.power_curves import compute_smooth_power_curve, compute_wind_power
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s — %(levelname)s — %(message)s")
 log = logging.getLogger(__name__)

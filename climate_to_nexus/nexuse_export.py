@@ -30,7 +30,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from column_map import apply_db_format_gens, apply_db_format_profiles
+from climate_to_nexus.column_map import apply_db_format_gens, apply_db_format_profiles
 
 
 logging.basicConfig(

@@ -1,4 +1,4 @@
-from wind_capacity_factors import get_nc_encoding
+from climate_to_nexus.capacity_factors import get_nc_encoding
 
 
 class TestGetNcEncoding:

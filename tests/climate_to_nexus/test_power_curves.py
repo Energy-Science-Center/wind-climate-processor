@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-from wind_turbine_utils import compute_wind_power
+from climate_to_nexus.power_curves import compute_wind_power
 
 # Synthetic normalised power curve on the 0.01 m/s grid: 0 at 3 m/s, linear to 1 at 13 m/s, 1 up to 25 m/s
 WIND_SPEEDS = np.round(np.arange(3.0, 25.0 + 0.001, 0.01), 2)

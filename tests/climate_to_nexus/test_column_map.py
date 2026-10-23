@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-from column_map import _resolve_pmin, apply_db_format_gens
+from climate_to_nexus.column_map import _resolve_pmin, apply_db_format_gens
 
 
 class TestResolvePmin:

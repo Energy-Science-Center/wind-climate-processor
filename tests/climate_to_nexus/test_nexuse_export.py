@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-from export_nexuse_files import (
+from climate_to_nexus.nexuse_export import (
     _build_year_config,
     _build_year_pairs,
     _calculate_annualized_costs,

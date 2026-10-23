@@ -1,6 +1,6 @@
 import numpy as np
 
-from wind_turbine_placement import WindTurbinePlacement
+from climate_to_nexus.turbine_placement import WindTurbinePlacement
 
 
 class TestPlaceTurbinesGreedy:

@@ -156,9 +156,8 @@ def main(overrides: dict = None) -> None:
     test_mode = not proc.get("windtopo_full_year", proc.get("full_year", True))
 
     paths = cfg.get("paths", {})
-    root = Path(__file__).parent
-    tif_dir = root / paths["wind_historical_tif_dir"]
-    nc_dir  = root / paths["wind_historical_nc_dir"]
+    tif_dir = Path(paths["wind_historical_tif_dir"])
+    nc_dir  = Path(paths["wind_historical_nc_dir"])
     suffix  = "_test" if test_mode else ""
     out_nc  = nc_dir / f"WindTopo_windspeed_100m_res5x{suffix}.nc"
     out_tif = nc_dir / f"WindTopo_windspeed_100m_res5x_mean{suffix}.tif"

@@ -7,7 +7,7 @@ import dask
 import xarray as xr
 from dask.diagnostics import ProgressBar
 
-from wind_turbine_utils import (
+from climate_to_nexus.power_curves import (
     CH_TURBINES,
     compute_smooth_power_curve,
     compute_wind_power,

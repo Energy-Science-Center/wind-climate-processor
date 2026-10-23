@@ -95,13 +95,15 @@ _STEP_DEPS: dict = {
 
 
 if __name__ == "__main__":
-    import windtopo_nc_mean
-    import wind_bias_correction
-    import validate_downscaling
-    import wind_capacity_factors
-    import wind_turbine_placement
-    import wind_node_nc
-    import export_nexuse_files
+    from climate_to_nexus import (
+        capacity_factors,
+        downscaling,
+        downscaling_validation,
+        nexuse_export,
+        node_aggregation,
+        observations,
+        turbine_placement,
+    )
 
     parser = argparse.ArgumentParser(description="Run the climate-to-Nexus-E wind pipeline.")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH,
@@ -118,7 +120,7 @@ if __name__ == "__main__":
     failed_steps = []
 
     if run_flags.get("windtopo_nc", False):
-        if not run_step("windtopo_nc", windtopo_nc_mean.main, overrides):
+        if not run_step("windtopo_nc", observations.main, overrides):
             failed_steps.append("windtopo_nc")
 
     if run_flags.get("downscale_wind", False):
@@ -126,11 +128,11 @@ if __name__ == "__main__":
         if dep in failed_steps:
             log.error(f"Skipping downscale_wind — prerequisite '{dep}' failed")
             failed_steps.append("downscale_wind")
-        elif not run_step("downscale_wind", wind_bias_correction.main, overrides):
+        elif not run_step("downscale_wind", downscaling.main, overrides):
             failed_steps.append("downscale_wind")
 
     if run_flags.get("validate_downscaling", False):
-        if not run_step("validate_downscaling", validate_downscaling.main, overrides):
+        if not run_step("validate_downscaling", downscaling_validation.main, overrides):
             failed_steps.append("validate_downscaling")
 
     if run_flags.get("compute_wind_power", False):
@@ -138,11 +140,11 @@ if __name__ == "__main__":
         if dep in failed_steps:
             log.error(f"Skipping compute_wind_power — prerequisite '{dep}' failed")
             failed_steps.append("compute_wind_power")
-        elif not run_step("compute_wind_power", wind_capacity_factors.main, overrides):
+        elif not run_step("compute_wind_power", capacity_factors.main, overrides):
             failed_steps.append("compute_wind_power")
 
     if run_flags.get("wind_turbine_placement", False):
-        if not run_step("wind_turbine_placement", wind_turbine_placement.main, overrides):
+        if not run_step("wind_turbine_placement", turbine_placement.main, overrides):
             failed_steps.append("wind_turbine_placement")
 
     if run_flags.get("wind_node_nc", False):
@@ -150,7 +152,7 @@ if __name__ == "__main__":
         if dep in failed_steps:
             log.error(f"Skipping wind_node_nc — prerequisite '{dep}' failed")
             failed_steps.append("wind_node_nc")
-        elif not run_step("wind_node_nc", wind_node_nc.main, overrides):
+        elif not run_step("wind_node_nc", node_aggregation.main, overrides):
             failed_steps.append("wind_node_nc")
 
     if run_flags.get("export_nexuse_files", False):
@@ -158,7 +160,7 @@ if __name__ == "__main__":
         if dep in failed_steps:
             log.error(f"Skipping export_nexuse_files — prerequisite '{dep}' failed")
             failed_steps.append("export_nexuse_files")
-        elif not run_step("export_nexuse_files", export_nexuse_files.main, overrides):
+        elif not run_step("export_nexuse_files", nexuse_export.main, overrides):
             failed_steps.append("export_nexuse_files")
 
     log.info("")

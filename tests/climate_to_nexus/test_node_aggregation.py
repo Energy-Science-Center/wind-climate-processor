@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from wind_node_nc import NodeDictClimate
+from climate_to_nexus.node_aggregation import NodeDictClimate
 
 # Default turbine capacity in NodeDictClimate (MW)
 TURBINE_MW = 2.35

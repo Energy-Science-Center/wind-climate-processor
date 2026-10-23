@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from wind_bias_correction import _drop_feb29, apply_pooled_percentile_qdm, interpolate_to_hourly
+from climate_to_nexus.downscaling import _drop_feb29, apply_pooled_percentile_qdm, interpolate_to_hourly
 
 
 def _hourly_series(year: int) -> xr.DataArray:
