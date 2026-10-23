@@ -44,6 +44,7 @@ from climate_to_nexus.downscaling import (
     build_pooled_simh,
     interpolate_to_hourly,
 )
+from climate_to_nexus.constants import WIND_SPEED_VARIABLE
 from climate_to_nexus.power_curves import compute_smooth_power_curve, compute_wind_power
 from experiments.downscaling_methods import apply_delta_quantile_mapping
 
@@ -84,7 +85,7 @@ def _load_obs_region(obs_nc_path, lat_range, lon_range):
         lat, lon = ds.lat.values, ds.lon.values
         i_lat = np.where((lat >= lat_range[0]) & (lat <= lat_range[1]))[0]
         i_lon = np.where((lon >= lon_range[0]) & (lon <= lon_range[1]))[0]
-        da = ds["historical_wind_speed"].isel(
+        da = ds[WIND_SPEED_VARIABLE].isel(
             lat=slice(i_lat.min(), i_lat.max() + 1),
             lon=slice(i_lon.min(), i_lon.max() + 1),
         ).astype(np.float32).load()

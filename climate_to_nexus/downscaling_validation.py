@@ -47,6 +47,7 @@ from scipy.spatial import cKDTree
 
 from climate_to_nexus.config import PipelineConfig
 from climate_to_nexus.constants import (
+    WIND_SPEED_VARIABLE,
     DOWNSCALED_FILE_NAME,
     DOWNSCALING_DIAGNOSTIC_FILE_NAME,
     MODEL_TARGET_HOURLY_FILE_NAME,
@@ -108,7 +109,7 @@ def _save_annual_mean_diagnostics(
 ) -> None:
     log.info(f"[{rcp} {year}] Computing annual mean diagnostics...")
     ds = xr.open_dataset(downscaled_nc_path)
-    da = ds[list(ds.data_vars)[0]]
+    da = ds[WIND_SPEED_VARIABLE]
     da_mean = da.mean(dim="time").compute()
     da_mean = da_mean.rio.set_spatial_dims(x_dim="lon", y_dim="lat").rio.write_crs("EPSG:4326")
 
@@ -186,13 +187,12 @@ def main(config: PipelineConfig) -> None:
 
         # Load obs and build spatial index — needed for means diagnostic
         wind_obs = xr.open_dataset(wind_historical_nc_path, chunks={"time": 500})
-        wind_obs_renamed = wind_obs.rename({"historical_wind_speed": "wind100m"})
 
         def _drop_feb29(da):
             mask = ~((da.time.dt.month == 2) & (da.time.dt.day == 29))
             return da.sel(time=mask)
 
-        obs_da = _drop_feb29(wind_obs_renamed["wind100m"].load())
+        obs_da = _drop_feb29(wind_obs[WIND_SPEED_VARIABLE].load())
         valid_mask = obs_da.notnull().any(dim="time")
         n_lat, n_lon = len(obs_da.lat), len(obs_da.lon)
         valid_pixel_indices = np.where(valid_mask.values.ravel())[0]
@@ -222,7 +222,7 @@ def main(config: PipelineConfig) -> None:
 
             # Load corrected and simp for this climate year
             ds_corrected = xr.open_dataset(downscaled_nc)
-            corrected_da = ds_corrected["wind100m"]
+            corrected_da = ds_corrected[WIND_SPEED_VARIABLE]
             corrected_valid = (corrected_da.stack(pixel=("lat", "lon"))
                                .isel(pixel=valid_pixel_indices)
                                .reset_index("pixel"))
@@ -240,7 +240,7 @@ def main(config: PipelineConfig) -> None:
                                   dims=["time", "pixel"])
                 return _drop_feb29(da)
 
-            simp_valid = _remap_to_valid(simp_raw["wind100m"])
+            simp_valid = _remap_to_valid(simp_raw[WIND_SPEED_VARIABLE])
 
             _save_means_diagnostic(
                 obs_valid, simp_valid, corrected_valid,

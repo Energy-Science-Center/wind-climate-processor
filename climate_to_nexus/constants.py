@@ -15,6 +15,11 @@ CF_BIN_DISPLAY_LABELS = ("cf < 0.15", "0.15-0.2", "0.2-0.25", "0.25-0.3", "≥ 0
 # Generator and profile name in gens.csv / profiles.csv; Cd1 marks a candidate unit for the uploader.
 GENERATOR_NAME = "CH_RES_Wind_Cd1_cat{cf_bin_number}_{node_id}"
 
+# Variable names: the external climate input, and the NetCDFs written by the stages.
+CLIMATE_WIND_VARIABLE = "wind100m"
+WIND_SPEED_VARIABLE = "wind_speed_100m"   # m/s at 100 m: WindTopo, hourly model, downscaled
+CAPACITY_FACTOR_VARIABLE = "capacity_factor"   # 0-1; the turbine type is in its attribute turbine_type
+
 # Margin added around the WindTopo extent when cropping climate data to Switzerland (degrees).
 WINDTOPO_BOUNDS_BUFFER_DEG = 0.1
 

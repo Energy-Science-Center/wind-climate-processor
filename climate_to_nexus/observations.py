@@ -32,7 +32,7 @@ import xarray as xr
 from rasterio.enums import Resampling
 
 from climate_to_nexus.config import PipelineConfig
-from climate_to_nexus.constants import WINDTOPO_MEAN_TIF_FILE_NAME, WINDTOPO_NC_FILE_NAME
+from climate_to_nexus.constants import WIND_SPEED_VARIABLE, WINDTOPO_MEAN_TIF_FILE_NAME, WINDTOPO_NC_FILE_NAME
 
 # =============================================================================
 # Step 1 – TIF files → NC
@@ -57,7 +57,7 @@ def _read_one_tif(tif_path: str) -> xr.DataArray:
     start_time = pd.to_datetime(match.group(1), format="%Y%m%d%H")
     times = pd.date_range(start=start_time, periods=6, freq="h")
     obs = obs.assign_coords(time=times)
-    obs.name = "historical_wind_speed"
+    obs.name = WIND_SPEED_VARIABLE
     return obs
 
 
@@ -78,7 +78,7 @@ def tifs_to_nc(tif_paths: List[str], out_nc: str) -> None:
 
     logging.info(f"  Combined shape: {wind.shape}")
 
-    ds = wind.to_dataset(name="historical_wind_speed")
+    ds = wind.to_dataset(name=WIND_SPEED_VARIABLE)
     ds["lat"].attrs.update(
         standard_name="latitude", long_name="latitude", units="degrees_north"
     )
@@ -87,11 +87,11 @@ def tifs_to_nc(tif_paths: List[str], out_nc: str) -> None:
     )
 
     # Remove _FillValue from attrs to avoid conflict with encoding
-    ds["historical_wind_speed"].attrs.pop("_FillValue", None)
+    ds[WIND_SPEED_VARIABLE].attrs.pop("_FillValue", None)
 
     Path(out_nc).parent.mkdir(parents=True, exist_ok=True)
     encoding = {
-        "historical_wind_speed": {
+        WIND_SPEED_VARIABLE: {
             "zlib": True,
             "complevel": 5,
             "dtype": "float32",
@@ -115,7 +115,7 @@ def nc_mean_to_tif(nc_path: str, out_tif: str) -> None:
     logging.info(f"[nc_mean_to_tif] Opening: {nc_path}")
 
     ds = xr.open_dataset(nc_path)
-    da = ds["historical_wind_speed"]
+    da = ds[WIND_SPEED_VARIABLE]
     logging.info(f"  Shape: {da.shape}  dims: {da.dims}")
 
     logging.info("  Computing temporal mean …")

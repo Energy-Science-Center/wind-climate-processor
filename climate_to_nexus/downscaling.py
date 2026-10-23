@@ -8,6 +8,8 @@ from scipy import interpolate
 
 from climate_to_nexus.config import PipelineConfig
 from climate_to_nexus.constants import (
+    CLIMATE_WIND_VARIABLE,
+    WIND_SPEED_VARIABLE,
     CLIMATE_3H_FILE_NAME,
     DOWNSCALED_FILE_NAME,
     MODEL_TARGET_HOURLY_FILE_NAME,
@@ -39,7 +41,7 @@ def get_simulated_wind_data(rcp, climate_years, climate_3h_11km_dir):
 
     wind100m_target_list = []
     for year in climate_years:
-        wind100m_year = ds_100["wind100m"].sel(time=ds_100.time.dt.year == year, method="nearest")
+        wind100m_year = ds_100[CLIMATE_WIND_VARIABLE].sel(time=ds_100.time.dt.year == year, method="nearest")
         wind100m_target_list.append(wind100m_year)
 
     wind100m_target = xr.concat(wind100m_target_list, dim="time")
@@ -106,7 +108,7 @@ def build_pooled_simh(rcp, simh_years, climate_3h_11km_dir):
     """
     file_100 = os.path.join(climate_3h_11km_dir, CLIMATE_3H_FILE_NAME.format(rcp=rcp))
     with xr.open_dataset(file_100) as ds:
-        wind = ds["wind100m"]
+        wind = ds[CLIMATE_WIND_VARIABLE]
         years_in_file = set(int(y) for y in np.unique(wind.time.dt.year.values))
         years = [y for y in range(simh_years[0], simh_years[1] + 1) if y in years_in_file]
         hourly = [
@@ -227,7 +229,8 @@ def main(config: PipelineConfig) -> None:
                 wind_target = wind_targets_raw.sel(time=wind_targets_raw.time.dt.year == climate_year)
                 wind_targets_hourly_list.append(interpolate_to_hourly(wind_target, climate_year))
             wind_targets_hourly = xr.concat(wind_targets_hourly_list, dim="time")
-            wind_targets_hourly.to_netcdf(targets_path, encoding={"wind100m": nc_enc})
+            wind_targets_hourly.rename(WIND_SPEED_VARIABLE).to_netcdf(
+                targets_path, encoding={WIND_SPEED_VARIABLE: nc_enc})
             print(f"Saved: {targets_path}")
 
         if not os.path.exists(wind_historical_nc_path):
@@ -271,8 +274,7 @@ def main(config: PipelineConfig) -> None:
             )
 
         # Step 1: load obs and compute valid mask first — before touching climate data
-        wind_obs_renamed = wind_obs.rename({"historical_wind_speed": "wind100m"})
-        obs_da = _drop_feb29(wind_obs_renamed["wind100m"].load())  # load once, reused every year
+        obs_da = _drop_feb29(wind_obs[WIND_SPEED_VARIABLE].load())  # load once, reused every year
 
         valid_mask = obs_da.notnull().any(dim="time")
         n_valid = int(valid_mask.sum())
@@ -325,16 +327,16 @@ def main(config: PipelineConfig) -> None:
 
         # Step 3: process each year and write to its own file immediately.
         # Each full spatial grid is ~37 GB; never hold more than one year in RAM.
-        nc_enc_out = {"wind100m": {"zlib": True, "complevel": 5, "dtype": "float32", "_FillValue": -9999.0}}
+        nc_enc_out = {WIND_SPEED_VARIABLE: {"zlib": True, "complevel": 5, "dtype": "float32", "_FillValue": -9999.0}}
         years_written = []
 
         for climate_year in climate_years:
             print(f"\nProcessing year {climate_year}...")
             simp_raw = wind_targets.sel(time=wind_targets.time.dt.year == climate_year)
-            simp_valid = _remap_to_valid(simp_raw["wind100m"])
+            simp_valid = _remap_to_valid(simp_raw[WIND_SPEED_VARIABLE])
 
             print("Applying pooled_percentile_qdm...")
-            simp_da = _drop_feb29(simp_raw["wind100m"])
+            simp_da = _drop_feb29(simp_raw[WIND_SPEED_VARIABLE])
             simp_cells = simp_da.values.reshape(len(simp_da.time), -1)[:, used_cells]
             corrected = apply_pooled_percentile_qdm(
                 obs_px=obs_valid.values, simh_cells=simh_cells, simp_cells=simp_cells,
@@ -350,7 +352,7 @@ def main(config: PipelineConfig) -> None:
                 full_vals,
                 coords={"time": simp_valid.time, "lat": obs_da.lat, "lon": obs_da.lon},
                 dims=["time", "lat", "lon"],
-                name="wind100m"
+                name=WIND_SPEED_VARIABLE
             )
 
             valid_vals = full_vals[:, row_idx, col_idx]
@@ -358,7 +360,7 @@ def main(config: PipelineConfig) -> None:
                   f"range={np.nanmin(valid_vals):.2f}–{np.nanmax(valid_vals):.2f}")
 
             out_path = os.path.join(wind_downscaled_dir, DOWNSCALED_FILE_NAME.format(rcp=rcp, climate_year=climate_year))
-            wind_corrected.to_dataset(name="wind100m").to_netcdf(out_path, encoding=nc_enc_out)
+            wind_corrected.to_dataset(name=WIND_SPEED_VARIABLE).to_netcdf(out_path, encoding=nc_enc_out)
             years_written.append(climate_year)
             print(f"Saved: {out_path}")
 

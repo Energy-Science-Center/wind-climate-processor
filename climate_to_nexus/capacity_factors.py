@@ -8,6 +8,8 @@ from dask.diagnostics import ProgressBar
 
 from climate_to_nexus.config import PipelineConfig
 from climate_to_nexus.constants import (
+    CAPACITY_FACTOR_VARIABLE,
+    WIND_SPEED_VARIABLE,
     CAPACITY_FACTOR_YEAR_FILE_NAME,
     DOWNSCALED_FILE_NAME,
 )
@@ -74,7 +76,7 @@ def main(config: PipelineConfig) -> None:
 
             print(f"\n  Processing {rcp} {climate_year} …")
             ds_wind = xr.open_dataset(in_path).chunk(BC_SUBDAILY_CHUNKS)
-            wind_var = list(ds_wind.data_vars.keys())[0]
+            wind_var = WIND_SPEED_VARIABLE
 
             # Build valid spatial mask from first timestep
             valid_mask = ds_wind[wind_var].isel(time=0).notnull().compute()
@@ -117,8 +119,9 @@ def main(config: PipelineConfig) -> None:
                     .transpose("time", "lat", "lon")
                 )
 
-                da_power_full.to_dataset(name=var_name).to_netcdf(
-                    per_year_path, encoding={var_name: get_nc_encoding(dict(da_power_full.sizes))})
+                da_power_full.attrs["turbine_type"] = turbine_type
+                da_power_full.to_dataset(name=CAPACITY_FACTOR_VARIABLE).to_netcdf(
+                    per_year_path, encoding={CAPACITY_FACTOR_VARIABLE: get_nc_encoding(dict(da_power_full.sizes))})
             print(f"  Saved: {per_year_path}")
             ds_wind.close()
 
@@ -140,8 +143,8 @@ def read_capacity_factors(config: PipelineConfig, rcp: str) -> xr.DataArray:
     if missing:
         raise FileNotFoundError(f"Capacity factor files missing (run Stage 2): {missing}")
     capacity_factors = xr.open_mfdataset(paths, combine="by_coords")
-    var_name = config.processing.turbine_type.replace("/", "_")
-    if var_name not in capacity_factors:
-        raise ValueError(f"The capacity factor files of {rcp} hold {list(capacity_factors.data_vars)}, "
-                         f"not turbine_type '{config.processing.turbine_type}'")
-    return capacity_factors[var_name]
+    turbine_type = capacity_factors[CAPACITY_FACTOR_VARIABLE].attrs.get("turbine_type")
+    if turbine_type != config.processing.turbine_type:
+        raise ValueError(f"The capacity factor files of {rcp} are for turbine_type '{turbine_type}', "
+                         f"not '{config.processing.turbine_type}'")
+    return capacity_factors[CAPACITY_FACTOR_VARIABLE]
