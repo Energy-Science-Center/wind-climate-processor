@@ -48,7 +48,6 @@ from scipy.spatial import cKDTree
 from climate_to_nexus.constants import (
     DOWNSCALED_FILE_NAME,
     DOWNSCALING_DIAGNOSTIC_FILE_NAME,
-    MODEL_REFERENCE_HOURLY_FILE_NAME,
     MODEL_TARGET_HOURLY_FILE_NAME,
     WINDTOPO_NC_FILE_NAME,
 )
@@ -205,7 +204,7 @@ def main(overrides: dict = None) -> None:
         target_years = sorted(set(year_map[rcp].values())) if rcp in year_map else target_years_default
         log.info(f"Validating {rcp}: years={target_years}")
 
-        ref_path = os.path.join(wind_historical_nc_dir, MODEL_REFERENCE_HOURLY_FILE_NAME.format(rcp=rcp))
+        model_target_path = os.path.join(wind_historical_nc_dir, MODEL_TARGET_HOURLY_FILE_NAME.format(rcp=rcp))
 
         # Load obs and build spatial index — needed for means diagnostic
         wind_obs = xr.open_dataset(wind_historical_nc_path, chunks={"time": 500})
@@ -221,8 +220,8 @@ def main(overrides: dict = None) -> None:
         valid_pixel_indices = np.where(valid_mask.values.ravel())[0]
         row_idx, col_idx = np.unravel_index(valid_pixel_indices, (n_lat, n_lon))
 
-        wind_ref = xr.open_dataset(ref_path)
-        sim_lats_2d, sim_lons_2d = np.meshgrid(wind_ref.lat.values, wind_ref.lon.values, indexing="ij")
+        model_grid = xr.open_dataset(model_target_path)
+        sim_lats_2d, sim_lons_2d = np.meshgrid(model_grid.lat.values, model_grid.lon.values, indexing="ij")
         sim_coords = np.column_stack([sim_lats_2d.ravel(), sim_lons_2d.ravel()])
         tree = cKDTree(sim_coords)
 
@@ -277,7 +276,7 @@ def main(overrides: dict = None) -> None:
             wind_targets.close()
 
         wind_obs.close()
-        wind_ref.close()
+        model_grid.close()
 
     log.info(f"Validation complete. Outputs in: {out_dir}")
 

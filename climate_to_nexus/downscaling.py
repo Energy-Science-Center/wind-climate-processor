@@ -9,7 +9,6 @@ from scipy import interpolate
 from climate_to_nexus.constants import (
     CLIMATE_3H_FILE_NAME,
     DOWNSCALED_FILE_NAME,
-    MODEL_REFERENCE_HOURLY_FILE_NAME,
     MODEL_TARGET_HOURLY_FILE_NAME,
     WINDTOPO_NC_FILE_NAME,
 )
@@ -37,24 +36,20 @@ def _deep_merge(base: dict, overrides: dict) -> dict:
 
 
 
-def get_simulated_wind_data(rcp, year_ref, years_target, climate_3h_11km_dir):
-    """
-    Get simulated wind data for a specific RCP scenario.
-    Returns the wind100m DataArray for the year 2018.
-    """
+def get_simulated_wind_data(rcp, years_target, climate_3h_11km_dir):
+    """Return the 3-hourly wind100m of the climate model for the given years of one RCP, concatenated."""
     # Load datasets
     file_100 = os.path.join(climate_3h_11km_dir, CLIMATE_3H_FILE_NAME.format(rcp=rcp))
 
     ds_100 = xr.open_dataset(file_100)
 
-    wind100m_ref = ds_100["wind100m"].sel(time=ds_100.time.dt.year == year_ref, method="nearest")
     wind100m_target_list = []
     for year in years_target:
         wind100m_year = ds_100["wind100m"].sel(time=ds_100.time.dt.year == year, method="nearest")
         wind100m_target_list.append(wind100m_year)
 
     wind100m_target = xr.concat(wind100m_target_list, dim="time")
-    return wind100m_ref, wind100m_target
+    return wind100m_target
 
 
 def interpolate_to_hourly(data_3h, year):
@@ -205,7 +200,6 @@ def main(overrides: dict = None):
     paths = config.get("paths", {})
     # Accept either pipeline-style 'scenarios' list or standalone 'rcp' string
     scenarios = proc.get("scenarios") or [proc.get("rcp", "rcp85")]
-    ref_year = proc.get("ref_year", 2016)
     target_years_default = proc.get("target_years", [2030])
     year_map = config.get("year_map", {})  # {rcp: {nexus_year: source_year}} from pipeline TOML
     downscaling_method = proc.get("downscaling_method", "delta_method")
@@ -233,8 +227,7 @@ def main(overrides: dict = None):
 
         nc_enc = {"zlib": True, "complevel": 5, "dtype": "float32", "_FillValue": -9999.0}
 
-        # Step A+B: build wind_simh (simulated historical) and wind_simp (simulated projected) if not present
-        ref_path = os.path.join(wind_historical_nc_dir, MODEL_REFERENCE_HOURLY_FILE_NAME.format(rcp=rcp))
+        # Step A+B: build wind_simp (simulated projection, hourly) if not present
         targets_path = os.path.join(wind_historical_nc_dir, MODEL_TARGET_HOURLY_FILE_NAME.format(rcp=rcp))
 
         # Also regenerate if the existing targets file is missing any of the requested years
@@ -250,14 +243,9 @@ def main(overrides: dict = None):
                 )
                 targets_missing_years = True
 
-        if not os.path.exists(ref_path) or not os.path.exists(targets_path) or targets_missing_years:
+        if not os.path.exists(targets_path) or targets_missing_years:
             print(f"Intermediate files not found — running Steps A+B for {rcp}...")
-            wind_ref_raw, wind_targets_raw = get_simulated_wind_data(rcp, ref_year, target_years, climate_3h_11km_dir)
-
-            print(f"Interpolating reference year {ref_year} to hourly...")
-            wind_ref_hourly = interpolate_to_hourly(wind_ref_raw, ref_year)
-            wind_ref_hourly.to_netcdf(ref_path, encoding={"wind100m": nc_enc})
-            print(f"Saved: {ref_path}")
+            wind_targets_raw = get_simulated_wind_data(rcp, target_years, climate_3h_11km_dir)
 
             print(f"Interpolating target years {target_years} to hourly...")
             wind_targets_hourly_list = []
@@ -279,15 +267,14 @@ def main(overrides: dict = None):
             # chunks on the large obs file keeps it out of RAM until needed
             wind_obs = xr.open_dataset(wind_historical_nc_path, chunks={"time": 500})
             wind_targets = xr.open_dataset(targets_path)
-            wind_ref = xr.open_dataset(ref_path)
             print("All datasets loaded successfully")
         except Exception as e:
             raise RuntimeError(f"Failed to load datasets for {rcp}: {e}") from e
 
         obs_lat_min, obs_lat_max = float(wind_obs.lat.min()), float(wind_obs.lat.max())
         obs_lon_min, obs_lon_max = float(wind_obs.lon.min()), float(wind_obs.lon.max())
-        ref_lat_min, ref_lat_max = float(wind_ref.lat.min()), float(wind_ref.lat.max())
-        ref_lon_min, ref_lon_max = float(wind_ref.lon.min()), float(wind_ref.lon.max())
+        ref_lat_min, ref_lat_max = float(wind_targets.lat.min()), float(wind_targets.lat.max())
+        ref_lon_min, ref_lon_max = float(wind_targets.lon.min()), float(wind_targets.lon.max())
 
         logging.info(
             f"Obs grid : lat [{obs_lat_min:.3f}, {obs_lat_max:.3f}]  "
@@ -295,9 +282,9 @@ def main(overrides: dict = None):
             f"({len(wind_obs.lat)}×{len(wind_obs.lon)} pts)"
         )
         logging.info(
-            f"Ref grid : lat [{ref_lat_min:.3f}, {ref_lat_max:.3f}]  "
+            f"Model grid : lat [{ref_lat_min:.3f}, {ref_lat_max:.3f}]  "
             f"lon [{ref_lon_min:.3f}, {ref_lon_max:.3f}]  "
-            f"({len(wind_ref.lat)}×{len(wind_ref.lon)} pts)"
+            f"({len(wind_targets.lat)}×{len(wind_targets.lon)} pts)"
         )
         logging.info("Grids differ in resolution — nearest-neighbour remapping climate model onto obs grid.")
 
@@ -327,7 +314,7 @@ def main(overrides: dict = None):
         # The spatial mapping is time-invariant so we compute it once and reuse it.
         logging.info("Building KDTree spatial remap (valid pixels only)...")
         sim_lats_2d, sim_lons_2d = np.meshgrid(
-            wind_ref.lat.values, wind_ref.lon.values, indexing="ij"
+            wind_targets.lat.values, wind_targets.lon.values, indexing="ij"
         )
         sim_coords = np.column_stack([sim_lats_2d.ravel(), sim_lons_2d.ravel()])
         tree = cKDTree(sim_coords)
@@ -357,7 +344,7 @@ def main(overrides: dict = None):
 
         # pooled_percentile_qdm works per coarse cell: keep only the cells that own valid pixels.
         used_cells, cell_of_pixel = np.unique(nn_idx, return_inverse=True)
-        simh_years = proc.get("simh_years", [ref_year, ref_year])
+        simh_years = proc["simh_years"]
         simh_pooled, simh_years_used = build_pooled_simh(rcp, simh_years, climate_3h_11km_dir)
         simh_cells = simh_pooled.values.reshape(len(simh_pooled.time), -1)[:, used_cells]
         logging.info(f"Pooled simh for {rcp}: years {simh_years_used} "

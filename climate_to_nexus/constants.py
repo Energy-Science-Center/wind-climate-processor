@@ -22,7 +22,6 @@ WINDTOPO_BOUNDS_BUFFER_DEG = 0.1
 CLIMATE_3H_FILE_NAME = "wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_{rcp}.nc"
 WINDTOPO_NC_FILE_NAME = "WindTopo_windspeed_100m_res5x.nc"
 WINDTOPO_MEAN_TIF_FILE_NAME = "WindTopo_windspeed_100m_res5x_mean.tif"
-MODEL_REFERENCE_HOURLY_FILE_NAME = "wind_simh_1h_{rcp}.nc"
 MODEL_TARGET_HOURLY_FILE_NAME = "wind_simp_1h_{rcp}.nc"
 DOWNSCALED_FILE_NAME = "wind_speed_100m_downscaled_{rcp}_{climate_year}.nc"
 DOWNSCALING_DIAGNOSTIC_FILE_NAME = "wind_means_diagnostic_{rcp}_{climate_year}.nc"
