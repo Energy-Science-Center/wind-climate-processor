@@ -5,9 +5,10 @@ Controlled by modules_playlist/run_pipeline.toml:
   [run]      — which steps to execute (true/false)
   [processing] / [paths] — shared overrides applied on top of each module's own TOML
 
-Run:  python run_pipeline.py
+Run:  python run_pipeline.py [--config path/to/playlist.toml]
 """
 
+import argparse
 import logging
 import sys
 import traceback
@@ -26,8 +27,10 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 
-def _load_pipeline_config() -> dict:
-    path = Path(__file__).parent / "modules_playlist" / "run_pipeline.toml"
+DEFAULT_CONFIG_PATH = Path(__file__).parent / "modules_playlist" / "run_pipeline.toml"
+
+
+def _load_pipeline_config(path: Path) -> dict:
     with open(path, "rb") as f:
         return tomllib.load(f)
 
@@ -113,7 +116,13 @@ if __name__ == "__main__":
     import wind_node_nc
     import export_nexuse_files
 
-    pipeline_cfg = _load_pipeline_config()
+    parser = argparse.ArgumentParser(description="Run the climate-to-Nexus-E wind pipeline.")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH,
+                        help="Playlist TOML (default: modules_playlist/run_pipeline.toml)")
+    args = parser.parse_args()
+    log.info(f"Config: {args.config}")
+
+    pipeline_cfg = _load_pipeline_config(args.config)
     run_flags = pipeline_cfg.pop("run", {})
     overrides  = pipeline_cfg   # remaining sections are passed as overrides
 
