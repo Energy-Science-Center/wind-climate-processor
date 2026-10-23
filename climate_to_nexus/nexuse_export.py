@@ -35,9 +35,6 @@ from climate_to_nexus.constants import GENERATOR_NAME, HOURS_PER_YEAR, NODE_NC_P
 from climate_to_nexus.node_aggregation import get_node_nc_files
 
 
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s — %(levelname)s — %(message)s"
-)
 
 # =============================================================================
 # Cost data selection
@@ -233,7 +230,7 @@ def generate_new_profiles_from_nc(
                 )
             if len(profile) != HOURS_PER_YEAR:
                 raise ValueError(
-                    f"Profile length {len(profile)} ≠ {HOURS_PER_YEAR} for node={node}, bin={bin_idx}, year={nexus_year}"
+                    f"Profile length {len(profile)} != {HOURS_PER_YEAR} for node={node}, bin={bin_idx}, year={nexus_year}"
                 )
 
             scaled  = profile * P

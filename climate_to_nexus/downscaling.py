@@ -16,10 +16,6 @@ from climate_to_nexus.constants import (
     WINDTOPO_NC_FILE_NAME,
 )
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s — %(levelname)s — %(message)s",
-)
 
 
 def _drop_feb29(da: xr.DataArray) -> xr.DataArray:
@@ -214,36 +210,36 @@ def main(config: PipelineConfig) -> None:
             missing = [y for y in climate_years if y not in years_in_file]
             if missing:
                 logging.warning(
-                    f"{targets_path} exists but is missing years {missing} — will regenerate."
+                    f"{targets_path} exists but is missing years {missing} - will regenerate."
                 )
                 targets_missing_years = True
 
         if not os.path.exists(targets_path) or targets_missing_years:
-            print(f"Intermediate files not found — running Steps A+B for {rcp}...")
+            logging.info(f"Intermediate files not found - running Steps A+B for {rcp}...")
             wind_targets_raw = get_simulated_wind_data(rcp, climate_years, climate_3h_11km_dir)
 
-            print(f"Interpolating target years {climate_years} to hourly...")
+            logging.info(f"Interpolating target years {climate_years} to hourly...")
             wind_targets_hourly_list = []
             for climate_year in climate_years:
-                print(f"  Interpolating year {climate_year}...")
+                logging.info(f"  Interpolating year {climate_year}...")
                 wind_target = wind_targets_raw.sel(time=wind_targets_raw.time.dt.year == climate_year)
                 wind_targets_hourly_list.append(interpolate_to_hourly(wind_target, climate_year))
             wind_targets_hourly = xr.concat(wind_targets_hourly_list, dim="time")
             wind_targets_hourly.rename(WIND_SPEED_VARIABLE).to_netcdf(
                 targets_path, encoding={WIND_SPEED_VARIABLE: nc_enc})
-            print(f"Saved: {targets_path}")
+            logging.info(f"Saved: {targets_path}")
 
         if not os.path.exists(wind_historical_nc_path):
             raise FileNotFoundError(
                 f"WindTopo NetCDF not found: {wind_historical_nc_path}. Run Stage 0 (windtopo_nc) first."
             )
 
-        print("Loading datasets...")
+        logging.info("Loading datasets...")
         try:
             # chunks on the large obs file keeps it out of RAM until needed
             wind_obs = xr.open_dataset(wind_historical_nc_path, chunks={"time": 500})
             wind_targets = xr.open_dataset(targets_path)
-            print("All datasets loaded successfully")
+            logging.info("All datasets loaded successfully")
         except Exception as e:
             raise RuntimeError(f"Failed to load datasets for {rcp}: {e}") from e
 
@@ -255,21 +251,21 @@ def main(config: PipelineConfig) -> None:
         logging.info(
             f"Obs grid : lat [{obs_lat_min:.3f}, {obs_lat_max:.3f}]  "
             f"lon [{obs_lon_min:.3f}, {obs_lon_max:.3f}]  "
-            f"({len(wind_obs.lat)}×{len(wind_obs.lon)} pts)"
+            f"({len(wind_obs.lat)}x{len(wind_obs.lon)} pts)"
         )
         logging.info(
             f"Model grid : lat [{ref_lat_min:.3f}, {ref_lat_max:.3f}]  "
             f"lon [{ref_lon_min:.3f}, {ref_lon_max:.3f}]  "
-            f"({len(wind_targets.lat)}×{len(wind_targets.lon)} pts)"
+            f"({len(wind_targets.lat)}x{len(wind_targets.lon)} pts)"
         )
-        logging.info("Grids differ in resolution — nearest-neighbour remapping climate model onto obs grid.")
+        logging.info("Grids differ in resolution - nearest-neighbour remapping climate model onto obs grid.")
 
         # Warn if obs extends significantly outside the climate model domain
         margin = 0.5  # degrees
         if (obs_lat_min < ref_lat_min - margin or obs_lat_max > ref_lat_max + margin or
                 obs_lon_min < ref_lon_min - margin or obs_lon_max > ref_lon_max + margin):
             logging.warning(
-                "Obs domain extends beyond climate model domain by more than 0.5°. "
+                "Obs domain extends beyond climate model domain by more than 0.5 deg. "
                 "Edge points will be extrapolated to nearest climate model cell."
             )
 
@@ -331,11 +327,11 @@ def main(config: PipelineConfig) -> None:
         years_written = []
 
         for climate_year in climate_years:
-            print(f"\nProcessing year {climate_year}...")
+            logging.info(f"Processing year {climate_year}...")
             simp_raw = wind_targets.sel(time=wind_targets.time.dt.year == climate_year)
             simp_valid = _remap_to_valid(simp_raw[WIND_SPEED_VARIABLE])
 
-            print("Applying pooled_percentile_qdm...")
+            logging.info("Applying pooled_percentile_qdm...")
             simp_da = _drop_feb29(simp_raw[WIND_SPEED_VARIABLE])
             simp_cells = simp_da.values.reshape(len(simp_da.time), -1)[:, used_cells]
             corrected = apply_pooled_percentile_qdm(
@@ -356,14 +352,14 @@ def main(config: PipelineConfig) -> None:
             )
 
             valid_vals = full_vals[:, row_idx, col_idx]
-            print(f"Bias correction successful! shape={wind_corrected.shape}, "
-                  f"range={np.nanmin(valid_vals):.2f}–{np.nanmax(valid_vals):.2f}")
+            logging.info(f"Bias correction successful! shape={wind_corrected.shape}, "
+                  f"range={np.nanmin(valid_vals):.2f}-{np.nanmax(valid_vals):.2f}")
 
             out_path = os.path.join(wind_downscaled_dir, DOWNSCALED_FILE_NAME.format(rcp=rcp, climate_year=climate_year))
             wind_corrected.to_dataset(name=WIND_SPEED_VARIABLE).to_netcdf(out_path, encoding=nc_enc_out)
             years_written.append(climate_year)
-            print(f"Saved: {out_path}")
+            logging.info(f"Saved: {out_path}")
 
             del full_vals, wind_corrected  # free ~37 GB before next year
 
-        print(f"\nSaved {len(years_written)} year(s) for {rcp}: {years_written}")
+        logging.info(f"Saved {len(years_written)} year(s) for {rcp}: {years_written}")

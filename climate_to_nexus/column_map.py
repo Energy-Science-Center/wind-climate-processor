@@ -171,7 +171,7 @@ def _resolve_pmin(df: pd.DataFrame) -> pd.DataFrame:
         if "Pmin" in df.columns:
             return df
         raise ValueError(
-            "Neither 'Pmin (MW)' nor 'Pmin_database (MW)' found — cannot resolve 'Pmin'. "
+            "Neither 'Pmin (MW)' nor 'Pmin_database (MW)' found - cannot resolve 'Pmin'. "
             "Add a Pmin column to the gens template."
         )
 
@@ -181,7 +181,7 @@ def _resolve_pmin(df: pd.DataFrame) -> pd.DataFrame:
     with_data = [c for c in candidates if _has_data(c)]
     if len(with_data) > 1:
         raise ValueError(
-            f"Multiple Pmin source columns contain non-zero data ({with_data}) — "
+            f"Multiple Pmin source columns contain non-zero data ({with_data}) - "
             "keep only one of them in the gens template."
         )
 

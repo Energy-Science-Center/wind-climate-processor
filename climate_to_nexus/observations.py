@@ -98,7 +98,7 @@ def tifs_to_nc(tif_paths: List[str], out_nc: str) -> None:
             "_FillValue": -9999.0,
         }
     }
-    logging.info(f"  Writing NC → {out_nc}")
+    logging.info(f"  Writing NC -> {out_nc}")
     ds.to_netcdf(out_nc, engine="netcdf4", encoding=encoding)
     logging.info("  NC saved.")
 
@@ -118,7 +118,7 @@ def nc_mean_to_tif(nc_path: str, out_tif: str) -> None:
     da = ds[WIND_SPEED_VARIABLE]
     logging.info(f"  Shape: {da.shape}  dims: {da.dims}")
 
-    logging.info("  Computing temporal mean …")
+    logging.info("  Computing temporal mean ...")
     da_mean = da.mean("time").compute()
     logging.info("  Done.")
 
@@ -128,7 +128,7 @@ def nc_mean_to_tif(nc_path: str, out_tif: str) -> None:
 
     Path(out_tif).parent.mkdir(parents=True, exist_ok=True)
     da_mean.rio.to_raster(out_tif)
-    logging.info(f"  Mean TIF saved → {out_tif}")
+    logging.info(f"  Mean TIF saved -> {out_tif}")
 
 
 # =============================================================================
@@ -146,7 +146,7 @@ def main(config: PipelineConfig) -> None:
     out_tif = nc_dir / WINDTOPO_MEAN_TIF_FILE_NAME.replace(".tif", f"{suffix}.tif")
 
     if out_nc.exists():
-        logging.info(f"WindTopo NC already exists — skipping Stage 0: {out_nc}")
+        logging.info(f"WindTopo NC already exists - skipping Stage 0: {out_nc}")
         return
 
     tif_files = sorted(tif_dir.glob("*.tif"))
@@ -155,7 +155,7 @@ def main(config: PipelineConfig) -> None:
 
     if test_mode:
         tif_files = tif_files[:1]
-        logging.info(f"TEST MODE: 1 file → {tif_files[0].name}")
+        logging.info(f"TEST MODE: 1 file -> {tif_files[0].name}")
     else:
         logging.info(f"FULL MODE: {len(tif_files)} files")
 

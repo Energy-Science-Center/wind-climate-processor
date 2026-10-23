@@ -116,10 +116,10 @@ if __name__ == "__main__":
     }
     failed_stage = run_stages(config, stages)
     if failed_stage:
-        log.error(f"PIPELINE STOPPED — stage '{failed_stage}' failed; later stages were not run")
+        log.error(f"PIPELINE STOPPED - stage '{failed_stage}' failed; later stages were not run")
         sys.exit(1)
 
     log.info("")
     log.info("=" * 70)
-    log.info("PIPELINE COMPLETE — all steps succeeded")
+    log.info("PIPELINE COMPLETE - all steps succeeded")
     log.info("=" * 70)

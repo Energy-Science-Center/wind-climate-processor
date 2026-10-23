@@ -94,7 +94,7 @@ def find_voronoi_shapefile(config: PipelineConfig) -> Path:
             f"  Looked in:        {config.voronoi_shp_dir}\n"
             f"  Expected pattern: *.shp"
         )
-    logging.info(f"strgrid='{config.processing.strgrid}': voronoi_shp → {shp_files[0].name}")
+    logging.info(f"strgrid='{config.processing.strgrid}': voronoi_shp -> {shp_files[0].name}")
     return shp_files[0]
 
 
@@ -133,8 +133,6 @@ class NodeDictClimate:
 
         self.available_ram_gb: float = config.performance.available_ram_gb
         dask_threads: int = config.performance.dask_threads
-        if dask_threads > 0:
-            dask.config.set(scheduler="threads", num_workers=dask_threads)
 
         logging.info("Initialized NodeDictClimate processor")
         logging.info(f"Turbine capacity: {self.turbine_capacity_mw:.2f} MW")
@@ -144,11 +142,12 @@ class NodeDictClimate:
     def process(self) -> None:
         """Run the complete pipeline for all configured RCP scenarios."""
         rcps = self.config.processing.rcps
-        for rcp in rcps:
-            logging.info("=" * 70)
-            logging.info(f"Combined placement — {rcp} profiles")
-            logging.info("=" * 70)
-            self._process_rcp(rcp)
+        with dask.config.set(scheduler="threads", num_workers=self.config.performance.dask_threads):
+            for rcp in rcps:
+                logging.info("=" * 70)
+                logging.info(f"Combined placement - {rcp} profiles")
+                logging.info("=" * 70)
+                self._process_rcp(rcp)
 
         self._create_summary_all_datasets()
 
@@ -250,7 +249,7 @@ class NodeDictClimate:
 
             year_results: Dict[int, Dict] = {}
             for nexus_year, climate_year in year_map.items():
-                logging.info(f"  climate year {climate_year} → Nexus-E year {nexus_year}")
+                logging.info(f"  climate year {climate_year} -> Nexus-E year {nexus_year}")
                 turbine_records = self._extract_year_profiles(
                     cf_by_climate_year[climate_year], climate_year, cell_indices
                 )
@@ -295,7 +294,7 @@ class NodeDictClimate:
         col_name = f"node_{strgrid}"
 
         if col_name not in self.turbine_placements.columns:
-            logging.info(f"No {col_name} in GeoJSON — assigning via Voronoi sjoin")
+            logging.info(f"No {col_name} in GeoJSON - assigning via Voronoi sjoin")
             voronoi_path = self.voronoi_shp
             gdf_voronoi = gpd.read_file(voronoi_path).to_crs("EPSG:4326")
             self.turbine_placements = gpd.sjoin(
@@ -307,7 +306,7 @@ class NodeDictClimate:
             self.turbine_placements.rename(columns={"node_id": col_name}, inplace=True)
             n_missing = self.turbine_placements[col_name].isna().sum()
             if n_missing:
-                logging.warning(f"{n_missing} turbines not assigned to any node — will be skipped")
+                logging.warning(f"{n_missing} turbines not assigned to any node - will be skipped")
 
             self.turbine_placements.to_file(geojson_path, driver="GeoJSON")
             logging.info(f"Cached {col_name} back into {Path(geojson_path).name}")
@@ -350,7 +349,7 @@ class NodeDictClimate:
             + (turbine_lons - flat_lons[cell_indices]) ** 2
         )
         logging.info(
-            f"Cell assignment: mean Δ={dist_deg.mean():.5f}°  max Δ={dist_deg.max():.5f}°"
+            f"Cell assignment: mean delta ={dist_deg.mean():.5f} deg  max delta ={dist_deg.max():.5f} deg"
         )
         return cell_indices, mean_cf
 
@@ -416,7 +415,7 @@ class NodeDictClimate:
         if nan_cells:
             logging.warning(
                 f"  year {climate_year}: {nan_cells}/{n_unique} unique CF cells are "
-                f"ALL-NaN — CF data missing for those cells in this year"
+                f"ALL-NaN - CF data missing for those cells in this year"
             )
         if nan_turbines:
             node_ids = sorted(set(t["node_id"] for t in nan_turbines if t["node_id"] is not None))

@@ -232,7 +232,7 @@ class WindTurbinePlacement:
         for i in range(n_chunks):
             t0 = i * chunk_size
             t1 = min(t0 + chunk_size, n_time)
-            logging.info(f"  Chunk {i + 1}/{n_chunks}: time steps {t0}–{t1 - 1}")
+            logging.info(f"  Chunk {i + 1}/{n_chunks}: time steps {t0}-{t1 - 1}")
             chunk = da.isel(time=slice(t0, t1)).mean("time").compute()
             chunk_sums.append(chunk * (t1 - t0))
             chunk_counts.append(t1 - t0)
@@ -295,10 +295,10 @@ class WindTurbinePlacement:
         if not os.path.exists(mean_tif):
             wind_atlas_tif = self.config.paths.wind_atlas_cf_tif
             if wind_atlas_tif:
-                logging.info(f"wind_atlas_cf_tif set — using: {wind_atlas_tif}")
+                logging.info(f"wind_atlas_cf_tif set - using: {wind_atlas_tif}")
                 self._prepare_wind_atlas_cf_tif(wind_atlas_tif, mean_tif)
             else:
-                logging.info(f"Mean TIF not found for {rcp} — computing from capacity factor NC...")
+                logging.info(f"Mean TIF not found for {rcp} - computing from capacity factor NC...")
                 self._compute_climate_cf_mean_tif(rcp, mean_tif)
 
         return mean_tif
