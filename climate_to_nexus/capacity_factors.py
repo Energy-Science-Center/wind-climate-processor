@@ -58,10 +58,6 @@ def main(config: PipelineConfig) -> None:
 
     for rcp in config.processing.rcps:
         climate_years = sorted(set(config.year_map[rcp].values()))
-        if not climate_years:
-            print(f"No climate years found for {rcp}. Skipping.")
-            continue
-
         print(f"\nRCP {rcp}: climate years = {climate_years}")
 
         # ── Per-year pass ─────────────────────────────────────────────────────────────
@@ -78,8 +74,7 @@ def main(config: PipelineConfig) -> None:
             in_path = wind_downscaled_dir / \
                 DOWNSCALED_FILE_NAME.format(rcp=rcp, climate_year=climate_year)
             if not in_path.exists():
-                print(f"  SKIP {rcp} {climate_year} — input not found: {in_path.name}")
-                continue
+                raise FileNotFoundError(f"Downscaled wind speed for {rcp} {climate_year} not found: {in_path}")
 
             print(f"\n  Processing {rcp} {climate_year} …")
             ds_wind = xr.open_dataset(in_path).chunk(BC_SUBDAILY_CHUNKS)
@@ -138,10 +133,6 @@ def main(config: PipelineConfig) -> None:
         # are never loaded into RAM simultaneously.
         all_per_year = sorted(wind_capacity_factor_dir.glob(
             CAPACITY_FACTOR_YEAR_FILE_NAME.format(rcp=rcp, climate_year="*")))
-        if not all_per_year:
-            print(f"  No per-year output files found for {rcp} — nothing to merge.")
-            continue
-
         merged_path  = wind_capacity_factor_dir / CAPACITY_FACTOR_FILE_NAME.format(rcp=rcp)
         merged_mtime = merged_path.stat().st_mtime if merged_path.exists() else 0
         needs_merge  = any(p.stat().st_mtime > merged_mtime for p in all_per_year)

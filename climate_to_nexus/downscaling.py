@@ -32,6 +32,10 @@ def get_simulated_wind_data(rcp, climate_years, climate_3h_11km_dir):
     file_100 = os.path.join(climate_3h_11km_dir, CLIMATE_3H_FILE_NAME.format(rcp=rcp))
 
     ds_100 = xr.open_dataset(file_100)
+    years_in_file = set(int(year) for year in ds_100.time.dt.year.values)
+    missing_years = [year for year in climate_years if year not in years_in_file]
+    if missing_years:
+        raise ValueError(f"Climate years {missing_years} are not in {file_100}")
 
     wind100m_target_list = []
     for year in climate_years:
@@ -360,7 +364,4 @@ def main(config: PipelineConfig) -> None:
 
             del full_vals, wind_corrected  # free ~37 GB before next year
 
-        if years_written:
-            print(f"\nSaved {len(years_written)} year(s) for {rcp}: {years_written}")
-        else:
-            print(f"No years corrected successfully for {rcp} — nothing saved.")
+        print(f"\nSaved {len(years_written)} year(s) for {rcp}: {years_written}")

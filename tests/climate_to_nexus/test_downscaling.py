@@ -1,8 +1,15 @@
 import numpy as np
 import pandas as pd
+import pytest
 import xarray as xr
 
-from climate_to_nexus.downscaling import _drop_feb29, apply_pooled_percentile_qdm, interpolate_to_hourly
+from climate_to_nexus.constants import CLIMATE_3H_FILE_NAME
+from climate_to_nexus.downscaling import (
+    _drop_feb29,
+    apply_pooled_percentile_qdm,
+    get_simulated_wind_data,
+    interpolate_to_hourly,
+)
 
 
 def _hourly_series(year: int) -> xr.DataArray:
@@ -120,3 +127,30 @@ class TestApplyPooledPercentileQdm:
         # Assert
         assert result.shape == (300, 1)
         assert result.dtype == np.float32
+
+
+class TestGetSimulatedWindData:
+    @staticmethod
+    def _write_climate_file(folder, rcp: str) -> None:
+        time = pd.date_range("2030-01-01", "2030-12-31T21:00", freq="3h")
+        climate = xr.Dataset({"wind100m": (["time", "lat", "lon"], np.ones((len(time), 1, 1)))},
+                             coords={"time": time, "lat": [47.0], "lon": [8.0]})
+        climate.to_netcdf(folder / CLIMATE_3H_FILE_NAME.format(rcp=rcp))
+
+    def test_requested_years_are_returned(self, tmp_path):
+        # Arrange
+        self._write_climate_file(tmp_path, "rcp26")
+
+        # Act
+        wind = get_simulated_wind_data("rcp26", [2030], tmp_path)
+
+        # Assert
+        assert len(wind.time) == 2920
+
+    def test_year_missing_in_the_file_raises(self, tmp_path):
+        # Arrange: the file holds only 2030
+        self._write_climate_file(tmp_path, "rcp26")
+
+        # Act & Assert
+        with pytest.raises(ValueError):
+            get_simulated_wind_data("rcp26", [2030, 2031], tmp_path)
