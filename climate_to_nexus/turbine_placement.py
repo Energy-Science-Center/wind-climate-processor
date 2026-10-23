@@ -33,8 +33,10 @@ Data flow (per RCP):
 Configuration: modules_playlist/wind_turbine_placement.toml
 """
 
-import os
 import logging
+import math
+import os
+from collections import defaultdict
 import numpy as np
 import pandas as pd
 import geopandas as gpd
@@ -44,7 +46,6 @@ from rasterio.enums import Resampling
 from pathlib import Path
 from pyproj import Transformer
 from shapely.geometry import Point
-from scipy.spatial import KDTree
 from datetime import datetime
 from typing import List, Optional, Tuple
 
@@ -377,16 +378,26 @@ class WindTurbinePlacement:
         grid_cells = grid_cells[sorted_idx]
         cf_values = cf_values[sorted_idx]
 
-        placed = []
-        kdtree = None
+        if min_distance <= 0:
+            return [(point[0], point[1], cf) for point, cf in zip(grid_cells, cf_values)]
 
+        # Placed turbines by square cell of side min_distance: a turbine closer than min_distance
+        # to a site lies in the site's cell or one of the 8 neighbouring cells.
+        placed = []
+        placed_by_cell: dict[tuple[int, int], list[tuple[float, float]]] = defaultdict(list)
         for point, cf in zip(grid_cells, cf_values):
-            if kdtree is not None and min_distance > 0:
-                dist, _ = kdtree.query(np.array([point]), k=1)
-                if dist[0] < min_distance:
-                    continue
-            placed.append((point[0], point[1], cf))
-            kdtree = KDTree(np.array([(p[0], p[1]) for p in placed]))
+            x, y = point[0], point[1]
+            cell_x, cell_y = math.floor(x / min_distance), math.floor(y / min_distance)
+            too_close = any(
+                math.sqrt((x - placed_x) ** 2 + (y - placed_y) ** 2) < min_distance
+                for neighbour_x in (cell_x - 1, cell_x, cell_x + 1)
+                for neighbour_y in (cell_y - 1, cell_y, cell_y + 1)
+                for placed_x, placed_y in placed_by_cell.get((neighbour_x, neighbour_y), ())
+            )
+            if too_close:
+                continue
+            placed.append((x, y, cf))
+            placed_by_cell[(cell_x, cell_y)].append((x, y))
 
         return placed
 
