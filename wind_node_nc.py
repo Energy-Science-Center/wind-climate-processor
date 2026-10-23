@@ -28,7 +28,6 @@ Data flow (per RCP, per placement GeoJSON):
    a. Select year slice, strip leap day if present → 8760h profiles.
    b. Extract profiles for all unique cells at once, distribute to turbines.
    c. Group by (node_id, cf_bin), compute mean profile per group.
-   d. Save per-year validation Excel.
 7. After all years: save combined NetCDF node_dict_{placement_name}_{rcp}.nc
    (dims: node, year, time, bin) and Nexus-E CSV wind_nexus_{placement_name}_{rcp}.csv.
 8. Optionally create an Excel summary across all output NC files.
@@ -48,19 +47,6 @@ from pathlib import Path
 from scipy.spatial import KDTree
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
-
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
-
-
-# =============================================================================
-# =============================================================================
-
-# Set True to log warnings for turbines/cells with all-NaN profiles.
-# Adds a small overhead (np.all over the profile matrix) — disable for production runs.
-DIAGNOSE_MISSING_PROFILES: bool = True
 
 
 # =============================================================================
@@ -178,9 +164,6 @@ class NodeDictClimate:
         )
         self.n_bins = len(self.cf_bin_labels)
         self.n_hours = 8760
-
-        winter_cfg = self.config.get("winter", {})
-        self.winter_months = winter_cfg.get("months", [10, 11, 12, 1, 2, 3])
 
         self.turbine_capacity_mw = self.config.get("processing", {}).get("turbine_capacity_MW", 2.35)
 
@@ -479,18 +462,10 @@ class NodeDictClimate:
     # =========================================================================
 
     def _load_cf_aligned(self, rcp: str) -> xr.DataArray:
-        """Load capacity factor dataset for RCP (nc preferred, zarr fallback), crop to Switzerland."""
-        paths = self.config["paths"]
-        base_dir = paths["wind_capacity_factor_dir"]
-        nc_path = os.path.join(base_dir, f"wind_power_{rcp}.nc")
-        zarr_path = os.path.join(base_dir, f"wind_power_{rcp}.zarr")
-
-        if os.path.exists(nc_path):
-            logging.info(f"Loading nc: {nc_path}")
-            ds = xr.open_dataset(nc_path, chunks={})
-        else:
-            logging.info(f"Loading zarr: {zarr_path}")
-            ds = xr.open_zarr(zarr_path, chunks={})
+        """Load the capacity factor NetCDF of one RCP lazily and crop it to Switzerland."""
+        nc_path = os.path.join(self.config["paths"]["wind_capacity_factor_dir"], f"wind_power_{rcp}.nc")
+        logging.info(f"Loading nc: {nc_path}")
+        ds = xr.open_dataset(nc_path, chunks={})
         var_name = list(ds.data_vars)[0]
         da = ds[var_name]
 
@@ -644,7 +619,7 @@ class NodeDictClimate:
         nan_turbines = []
         for i, row in enumerate(self.turbine_placements.itertuples(index=True)):
             profile = profiles_matrix[inverse[i]].astype(float)  # (8760,)
-            if DIAGNOSE_MISSING_PROFILES and np.all(np.isnan(profile)):
+            if np.all(np.isnan(profile)):
                 nan_turbines.append({
                     "turbine_id": row.Index,
                     "node_id":    getattr(row, "node_id", None),
@@ -656,24 +631,23 @@ class NodeDictClimate:
                 "node_id":    getattr(row, "node_id", None),
             })
 
-        if DIAGNOSE_MISSING_PROFILES:
-            nan_cells = int(np.all(np.isnan(profiles_matrix), axis=1).sum())
-            if nan_cells:
+        nan_cells = int(np.all(np.isnan(profiles_matrix), axis=1).sum())
+        if nan_cells:
+            logging.warning(
+                f"  year {source_year}: {nan_cells}/{n_unique} unique zarr cells are "
+                f"ALL-NaN — zarr source data missing for those cells in this year"
+            )
+        if nan_turbines:
+            node_ids = sorted(set(t["node_id"] for t in nan_turbines if t["node_id"] is not None))
+            logging.warning(
+                f"  year {source_year}: {len(nan_turbines)} turbine(s) have ALL-NaN profiles "
+                f"(will produce NaN output). Affected nodes: {node_ids}"
+            )
+            for t in nan_turbines:
                 logging.warning(
-                    f"  year {source_year}: {nan_cells}/{n_unique} unique zarr cells are "
-                    f"ALL-NaN — zarr source data missing for those cells in this year"
+                    f"    turbine_id={t['turbine_id']}  node_id={t['node_id']}  "
+                    f"cell_flat_idx={t['cell_idx']}"
                 )
-            if nan_turbines:
-                node_ids = sorted(set(t["node_id"] for t in nan_turbines if t["node_id"] is not None))
-                logging.warning(
-                    f"  year {source_year}: {len(nan_turbines)} turbine(s) have ALL-NaN profiles "
-                    f"(will produce NaN output). Affected nodes: {node_ids}"
-                )
-                for t in nan_turbines:
-                    logging.warning(
-                        f"    turbine_id={t['turbine_id']}  node_id={t['node_id']}  "
-                        f"cell_flat_idx={t['cell_idx']}"
-                    )
 
         logging.info(f"Extracted {len(records)} turbine profiles for zarr year {source_year}")
         return records
@@ -870,60 +844,6 @@ class NodeDictClimate:
         )
 
     # =========================================================================
-    # Validation output
-    # =========================================================================
-
-    def _save_validation_report(
-        self,
-        placement_name: str,
-        mean_cf: np.ndarray,
-        cf_bins: pd.Categorical,
-        year_results: Dict[int, Dict],
-    ) -> None:
-        """Save one validation Excel per placement (all years combined).
-
-        Sheets:
-          turbines — one row per turbine: turbine_id, node_id, cf_mean, cf_bin
-                     (year-invariant; mean_cf is the long-run TIF mean)
-          summary  — one row per (year, node_id, cf_bin): N, P_MW, CF_mean, E_GWh
-                     (year-specific values from the actual climate time series)
-        """
-        validation_dir = self.config["paths"]["node_nc_validation_dir"]
-        os.makedirs(validation_dir, exist_ok=True)
-        report_path = os.path.join(validation_dir, f"validation_{placement_name}.xlsx")
-
-        # --- turbines sheet (year-invariant) ---
-        df_turbines = pd.DataFrame(
-            {
-                "turbine_id": self.turbine_placements.index,
-                "node_id":    self.turbine_placements["node_id"].values if "node_id" in self.turbine_placements.columns else np.nan,
-                "cf_mean":    mean_cf,
-                "cf_bin":     cf_bins.astype(str),
-            }
-        )
-
-        # --- summary sheet (one row per year × node × cf_bin) ---
-        summary_rows = []
-        for nexus_year in sorted(year_results.keys()):
-            for (node_id, cf_bin), m in sorted(year_results[nexus_year].items()):
-                summary_rows.append({
-                    "year":    nexus_year,
-                    "node_id": node_id,
-                    "cf_bin":  cf_bin,
-                    "N":       int(m["N"]),
-                    "P_MW":    round(float(m["P"]), 2),
-                    "CF_mean": round(float(m["CF_mean"]), 4),
-                    "E_GWh":   round(float(m["E_ann"]), 2),
-                })
-        df_summary = pd.DataFrame(summary_rows)
-
-        with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
-            df_turbines.to_excel(writer, sheet_name="turbines", index=False)
-            df_summary.to_excel(writer, sheet_name="summary", index=False)
-
-        logging.info(f"Saved validation: {report_path}")
-
-    # =========================================================================
     # Summary across all NC files
     # =========================================================================
 
@@ -957,25 +877,19 @@ class NodeDictClimate:
         for nc_file in nc_files:
             dataset_name = nc_file.stem.replace("node_dict_", "")
             ds = xr.open_dataset(nc_file, decode_timedelta=False)
-            has_year_dim = "year" in ds.dims
 
             for node_id in ds.coords["node"].values:
-                years = ds.coords["year"].values if has_year_dim else [None]
-                for year in years:
+                for year in ds.coords["year"].values:
                     for bin_label in ds.coords["bin"].values:
                         cf_range = bin_display.get(str(bin_label), str(bin_label))
                         N_total = float(ds["N"].sel(node=node_id, bin=bin_label).values)
                         P_total = float(ds["P"].sel(node=node_id, bin=bin_label).values)
-                        if has_year_dim and year is not None:
-                            CF_w    = float(ds["CF_mean"].sel(node=node_id, year=year, bin=bin_label).values)
-                            E_total = float(ds["E_ann"].sel(node=node_id, year=year, bin=bin_label).values) / 1000
-                        else:
-                            CF_w    = float(ds["CF_mean"].sel(node=node_id, bin=bin_label).values)
-                            E_total = float(ds["E_ann"].sel(node=node_id, bin=bin_label).values) / 1000
+                        CF_w    = float(ds["CF_mean"].sel(node=node_id, year=year, bin=bin_label).values)
+                        E_total = float(ds["E_ann"].sel(node=node_id, year=year, bin=bin_label).values) / 1000
                         rows.append({
                             "dataset":    dataset_name,
                             "node_id":    node_id,
-                            "year":       int(year) if year is not None else None,
+                            "year":       int(year),
                             "cf_range":   cf_range,
                             "N":          N_total,
                             "P_MW":       P_total,
