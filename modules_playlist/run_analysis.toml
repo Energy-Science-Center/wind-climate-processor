@@ -1,5 +1,6 @@
 # =============================================================================
-# Analysis run control
+# Analysis run control. Paths, RCPs, year_map and turbine come from the pipeline
+# playlist (python run_analysis.py --config ...).
 # =============================================================================
 [run]
 coarse_wind_annual_maps  = false   # annual mean/min/max TIFs of raw 11 km climate wind per RCP/year
@@ -12,24 +13,3 @@ cf_spatial_comparison    = false   # SVG side-by-side map rcp26 vs rcp85
 cf_dashboard             = false   # interactive Dash app (blocks; open http://127.0.0.1:8053)
 turbine_annual_cf        = false   # Excel per-turbine annual CF + energy
 turbine_annual_wind      = false   # Excel + PNG scatter/timeseries per-turbine wind
-
-# =============================================================================
-# Processing parameters
-# =============================================================================
-[processing]
-scenarios = ["rcp26", "rcp85"]
-years     = [2030, 2040, 2050]     # nominal Nexus-E years
-
-# =============================================================================
-# Year mapping: nexus_year → source_year in climate/CF NCs
-# Must match [year_map] in run_pipeline.toml
-# =============================================================================
-[year_map.rcp26]
-"2030" = 2030
-"2040" = 2039
-"2050" = 2050
-
-[year_map.rcp85]
-"2030" = 2030
-"2040" = 2042
-"2050" = 2048

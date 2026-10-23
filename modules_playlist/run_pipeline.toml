@@ -67,6 +67,7 @@ node_nc_validation_dir           = "data/2_intermediate_files/wind/node_nc_valid
 turbine_placement_geojson_dir = "data/3_final_files/wind/turbine_placement/geojson/2026-09-23"
 node_nc_dir                   = "data/3_final_files/wind/wind_node_nc/2026-09-23"
 nexuse_csv_dir                = "data/3_final_files/nexuse/wind/2026-09-23"
+analysis_output_dir           = "data/4_plots"
 
 # =============================================================================
 # Hardware / performance

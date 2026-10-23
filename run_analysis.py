@@ -1,23 +1,39 @@
 """
-run_analysis.py  —  consolidated analysis and plot script
-Run from repo root: python run_analysis.py
+run_analysis.py - analyses and plots of the pipeline outputs.
+Run from the repository root:
+    python run_analysis.py [--config modules_playlist/run_pipeline.toml]
+                           [--analysis-config modules_playlist/run_analysis.toml]
 
-Reads all paths from modules_playlist/run_pipeline.toml.
-Analysis-specific settings (scenarios, year toggles) come from
-modules_playlist/run_analysis.toml.
-
-Which analyses to run is controlled by [run] booleans in run_analysis.toml.
+Paths, RCPs, year_map, turbine and capacity come from the pipeline playlist (--config);
+which analyses run is set by the [run] flags of the analysis playlist.
 """
 
 from __future__ import annotations
 
+import argparse
 import logging
 from pathlib import Path
 
+import dask
 import numpy as np
 import pandas as pd
 
 import tomllib
+
+from climate_to_nexus.capacity_factors import read_capacity_factors
+from climate_to_nexus.config import PipelineConfig, read_config
+from climate_to_nexus.constants import (
+    CAPACITY_FACTOR_VARIABLE,
+    CF_MEAN_MASK_GRID_TIF_FILE_NAME,
+    CLIMATE_3H_FILE_NAME,
+    CLIMATE_WIND_VARIABLE,
+    DOWNSCALED_FILE_NAME,
+    DOWNSCALING_DIAGNOSTIC_FILE_NAME,
+    HOURS_PER_YEAR,
+    WIND_SPEED_VARIABLE,
+    WINDTOPO_NC_FILE_NAME,
+)
+from climate_to_nexus.power_curves import compute_smooth_power_curve, get_capacity_factor
 
 logging.basicConfig(
     level=logging.INFO,
@@ -25,40 +41,30 @@ logging.basicConfig(
 )
 log = logging.getLogger(__name__)
 
-PIPELINE_TOML = Path("modules_playlist/run_pipeline.toml")
-ANALYSIS_TOML = Path("modules_playlist/run_analysis.toml")
+DEFAULT_PIPELINE_CONFIG = Path("modules_playlist/run_pipeline.toml")
+DEFAULT_ANALYSIS_CONFIG = Path("modules_playlist/run_analysis.toml")
 TARGET_CRS = "EPSG:4326"
-
-POWER_CURVE_CSV = Path("modules/test_files/power_curve_E-92_2350.csv")
-TURBINE_MW = 2.35
-HOURS_PER_YEAR = 8760
+POWER_CURVE_STEP_MS = 0.01  # wind speed step of the smoothed power curve table (as in Stage 2)
 
 
 # =============================================================================
 # Config loading
 # =============================================================================
 
-def _load_toml(path: Path) -> dict:
+def read_analysis_flags(path: Path) -> dict[str, bool]:
+    """Return the [run] flags of the analysis playlist."""
     with open(path, "rb") as fh:
-        return tomllib.load(fh)
+        return tomllib.load(fh)["run"]
 
 
-def load_configs() -> tuple[dict, dict]:
-    pipeline = _load_toml(PIPELINE_TOML)
-    analysis = _load_toml(ANALYSIS_TOML)
-    return pipeline, analysis
+def get_year_maps(config: PipelineConfig) -> dict[str, dict[int, int]]:
+    """Return {rcp: {nexus_year: climate_year}} of the pipeline playlist (year_source_override applied)."""
+    return {rcp: config.get_year_map(rcp) for rcp in config.processing.rcps}
 
 
-def build_year_map(analysis_cfg: dict) -> dict:
-    raw = analysis_cfg.get("year_map", {})
-    return {
-        rcp: {int(k): int(v) for k, v in years.items()}
-        for rcp, years in raw.items()
-    }
-
-
-def out_dir(name: str) -> Path:
-    p = Path("data/4_plots") / name
+def out_dir(config: PipelineConfig, name: str) -> Path:
+    """Return (and create) the output folder of one analysis."""
+    p = config.paths.analysis_output_dir / name
     p.mkdir(parents=True, exist_ok=True)
     return p
 
@@ -76,7 +82,7 @@ def _apply_windtopo_mask(da, hist_nc_path: str):
     import xarray as xr
 
     ds_mask = xr.open_dataset(hist_nc_path)
-    hist = ds_mask["historical_wind_speed"].isel(time=0, drop=True)
+    hist = ds_mask[WIND_SPEED_VARIABLE].isel(time=0, drop=True)
     valid = (~hist.isnull()) & (hist > 0)
     mask_on_da = valid.reindex_like(da.isel(time=0, drop=True), method="nearest")
     ds_mask.close()
@@ -129,25 +135,14 @@ def _assign_cells(gdf, kdtree) -> np.ndarray:
     return indices
 
 
-def _preload_year(da, source_year: int, available_ram_gb: float,
-                  steps_per_year: int) -> np.ndarray:
+def _preload_year(da, source_year: int, steps_per_year: int) -> np.ndarray:
+    """Return one year of da as a NumPy array without 29 February; raise if it is not steps_per_year long."""
     da_year = da.sel(time=da.time.dt.year == source_year)
     if da_year.time.size == 0:
         raise ValueError(f"Year {source_year} not found in dataset")
-
-    n_el = da_year.time.size * len(da_year["lat"]) * len(da_year["lon"])
-    slice_gb = n_el * np.dtype("float32").itemsize / 1e9
-
-    if available_ram_gb > 0 and slice_gb <= available_ram_gb:
-        log.info(f"  Loading year {source_year} into RAM ({slice_gb:.2f} GB) …")
-        arr = da_year.values
-    else:
-        log.info(f"  Loading year {source_year} via dask ({slice_gb:.2f} GB) …")
-        arr = da_year.compute().values
-
-    if arr.shape[0] == steps_per_year + 24 * 8:
-        t_idx = pd.DatetimeIndex(da_year.time.values)
-        arr = arr[~((t_idx.month == 2) & (t_idx.day == 29))]
+    log.info(f"  Loading year {source_year} into RAM ({da_year.size * 4 / 1e9:.2f} GB) ...")
+    t_idx = pd.DatetimeIndex(da_year.time.values)
+    arr = da_year.values[~((t_idx.month == 2) & (t_idx.day == 29))]
     if arr.shape[0] != steps_per_year:
         raise ValueError(
             f"Unexpected step count {arr.shape[0]} for year {source_year}"
@@ -155,28 +150,29 @@ def _preload_year(da, source_year: int, available_ram_gb: float,
     return arr
 
 
-def _load_power_curve():
-    df = pd.read_csv(POWER_CURVE_CSV)
-    ws  = df["wind_speed"].values.astype(float)
-    pwr = df["power_kW"].values.astype(float)
-    cf  = pwr / pwr.max()
-    return ws, cf
+def get_capacity_factor_of_wind(config: PipelineConfig):
+    """Return a function wind speed array (m/s) -> capacity factor (0-1) with the pipeline power curve."""
+    curve = compute_smooth_power_curve(config.processing.turbine_type)
+    table = curve[config.processing.turbine_type.replace("/", "_")]
+    return lambda wind_speed: get_capacity_factor(np.asarray(wind_speed, dtype=float), table, POWER_CURVE_STEP_MS)
 
 
 # =============================================================================
 # 1. coarse_wind_annual_maps
 # =============================================================================
 
-def coarse_wind_annual_maps(paths: dict, year_map: dict, scenarios: list):
+def coarse_wind_annual_maps(config: PipelineConfig):
     """
     Annual mean/min/max TIFs of the raw 11 km climate wind speed per RCP/year.
     Upsamples to the fine WindTopo mask grid, crops to valid wind-zone pixels.
     """
+    year_map = get_year_maps(config)
+    scenarios = config.processing.rcps
     import xarray as xr
     import rioxarray as rxr
 
-    wind_dir  = paths["climate_3h_11km_dir"]
-    mask_path = paths["windtopo_mask"]
+    wind_dir  = config.paths.climate_3h_11km_dir
+    mask_path = config.paths.windtopo_mask
 
     mask = rxr.open_rasterio(mask_path).squeeze(drop=True)
     if mask.rio.crs is None:
@@ -185,22 +181,19 @@ def coarse_wind_annual_maps(paths: dict, year_map: dict, scenarios: list):
     valid_mask = (~mask.isnull()) & (mask > -900) & (mask != 0)
 
     for rcp in scenarios:
-        nc_file = (
-            Path(wind_dir) /
-            f"wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_{rcp}.nc"
-        )
+        nc_file = Path(wind_dir) / CLIMATE_3H_FILE_NAME.format(rcp=rcp)
         log.info(f"[coarse_wind] Opening {nc_file.name} …")
         ds = xr.open_dataset(
             nc_file,
             chunks={"time": 2920, "lat": -1, "lon": -1},
         )
-        wind_var = list(ds.data_vars)[0]
+        wind_var = CLIMATE_WIND_VARIABLE
 
         source_years = sorted(set(year_map[rcp].values()))
         if 2016 not in source_years:
             source_years = [2016] + source_years
 
-        od = out_dir("coarse_wind_annual_maps")
+        od = out_dir(config, "coarse_wind_annual_maps")
         rows = []
 
         for year in source_years:
@@ -250,14 +243,14 @@ def coarse_wind_annual_maps(paths: dict, year_map: dict, scenarios: list):
 # 2. historical_wind_maps
 # =============================================================================
 
-def historical_wind_maps(paths: dict):
+def historical_wind_maps(config: PipelineConfig):
     """
     Annual mean/min/max TIFs of WindTopo historical wind speed (2016).
     """
     import xarray as xr
 
-    hist_nc = paths["wind_historical_nc_dir"]
-    nc_file = Path(hist_nc) / "WindTopo_windspeed_100m_res5x.nc"
+    hist_nc = config.paths.wind_historical_nc_dir
+    nc_file = Path(hist_nc) / WINDTOPO_NC_FILE_NAME
 
     log.info(f"[hist_wind] Opening {nc_file.name} …")
     ds = xr.open_dataset(
@@ -266,11 +259,11 @@ def historical_wind_maps(paths: dict):
     )
 
     years = [2016]
-    od = out_dir("historical_wind_maps")
+    od = out_dir(config, "historical_wind_maps")
     rows = []
 
     for year in years:
-        da_year = ds["historical_wind_speed"].sel(
+        da_year = ds[WIND_SPEED_VARIABLE].sel(
             time=ds["time"].dt.year == year
         )
         if da_year.time.size == 0:
@@ -312,22 +305,22 @@ def historical_wind_maps(paths: dict):
 # 3. downscaled_wind_maps
 # =============================================================================
 
-def downscaled_wind_maps(paths: dict, year_map: dict, scenarios: list):
+def downscaled_wind_maps(config: PipelineConfig):
     """
     Annual mean/min/max TIFs of bias-corrected wind speed per RCP/year.
     Masks to valid WindTopo pixels via nearest-neighbour reindex.
     """
+    year_map = get_year_maps(config)
+    scenarios = config.processing.rcps
     import xarray as xr
 
-    ds_dir  = paths["wind_downscaled_dir"]
-    hist_nc = Path(paths["wind_historical_nc_dir"]) / "WindTopo_windspeed_100m_res5x.nc"
-    od = out_dir("downscaled_wind_maps")
+    ds_dir  = config.paths.wind_downscaled_dir
+    hist_nc = config.paths.wind_historical_nc_dir / WINDTOPO_NC_FILE_NAME
+    od = out_dir(config, "downscaled_wind_maps")
 
     for rcp in scenarios:
         for nominal_year, source_year in sorted(year_map[rcp].items()):
-            nc_file = Path(ds_dir) / f"wind_speed_100m_downscaled_{rcp}_{source_year}.nc"
-            if not nc_file.exists():
-                nc_file = Path(ds_dir) / f"wind_speed_100m_downscaled_{rcp}.nc"
+            nc_file = Path(ds_dir) / DOWNSCALED_FILE_NAME.format(rcp=rcp, climate_year=source_year)
             if not nc_file.exists():
                 log.warning(
                     f"[ds_wind] No NC found for {rcp} {source_year}, skipping."
@@ -339,7 +332,7 @@ def downscaled_wind_maps(paths: dict, year_map: dict, scenarios: list):
                 nc_file,
                 chunks={"time": -1, "lat": 200, "lon": 200},
             )
-            wind_var = list(ds_in.data_vars)[0]
+            wind_var = WIND_SPEED_VARIABLE
             da_year  = ds_in[wind_var].sel(
                 time=ds_in["time"].dt.year == source_year
             )
@@ -364,7 +357,7 @@ def downscaled_wind_maps(paths: dict, year_map: dict, scenarios: list):
 # 4. downscaling_bias_check
 # =============================================================================
 
-def downscaling_bias_check(paths: dict, year_map: dict):
+def downscaling_bias_check(config: PipelineConfig):
     """
     ECDF / Q-Q figure + calibration + CDF comparison PNGs for the downscaling
     bias check.  Requires a turbine GeoJSON to define the spatial sample.
@@ -376,22 +369,17 @@ def downscaling_bias_check(paths: dict, year_map: dict):
       plot4 — signal preservation check from diagnostic NC files
     Plus the separate ECDF/Q-Q bias diagnosis (wind_speed_bias_diagnosis logic).
     """
-    import dask
+    year_map = get_year_maps(config)
     import geopandas as gpd
     import xarray as xr
     import matplotlib.pyplot as plt
     import matplotlib.gridspec as gridspec
 
-    wind_dir  = paths["climate_3h_11km_dir"]
-    hist_nc   = Path(paths["wind_historical_nc_dir"]) / "WindTopo_windspeed_100m_res5x.nc"
-    ds_dir    = paths["wind_downscaled_dir"]
-    geojson_dir = paths["turbine_placement_geojson_dir"]
-    perf_cfg    = paths.get("_performance", {})
-    available_ram_gb: float = perf_cfg.get("available_ram_gb", 0)
-    dask_threads: int       = perf_cfg.get("dask_threads", 0)
-
-    if dask_threads > 0:
-        dask.config.set(scheduler="threads", num_workers=dask_threads)
+    wind_dir  = config.paths.climate_3h_11km_dir
+    hist_nc   = config.paths.wind_historical_nc_dir / WINDTOPO_NC_FILE_NAME
+    ds_dir    = config.paths.wind_downscaled_dir
+    geojson_dir = config.paths.turbine_placement_geojson_dir
+    validation_dir = config.paths.downscaling_validation_dir
 
     geojson_candidates = sorted(Path(geojson_dir).glob("*.geojson"))
     if not geojson_candidates:
@@ -405,7 +393,7 @@ def downscaling_bias_check(paths: dict, year_map: dict):
         gdf = gdf.to_crs("EPSG:4326")
     log.info(f"[bias_check] {len(gdf)} turbines")
 
-    od = out_dir("downscaling_bias_check")
+    od = out_dir(config, "downscaling_bias_check")
 
     YEAR = 2016
     STEPS_3H = 2920
@@ -421,21 +409,17 @@ def downscaling_bias_check(paths: dict, year_map: dict):
         ds.close()
         return tree, n_lons
 
-    def _extract_values(nc_path: str, year: int,
+    def _extract_values(nc_path: str, variable: str, year: int,
                         u_rows, u_cols, steps_per_year: int) -> np.ndarray | None:
         if not Path(nc_path).exists():
             return None
         ds = xr.open_dataset(nc_path, chunks={"time": -1, "lat": -1, "lon": -1})
-        da = ds[list(ds.data_vars)[0]]
+        da = ds[variable]
         da_year = da.sel(time=da.time.dt.year == year)
         if da_year.time.size == 0:
             ds.close()
             return None
-        n_el = da_year.time.size * len(da["lat"]) * len(da["lon"])
-        if available_ram_gb > 0 and n_el * 4 / 1e9 <= available_ram_gb:
-            arr = da_year.values
-        else:
-            arr = da_year.compute().values
+        arr = da_year.values
         t_idx = pd.DatetimeIndex(da_year.time.values)
         arr = arr[~((t_idx.month == 2) & (t_idx.day == 29))]
         if arr.shape[0] != steps_per_year:
@@ -448,29 +432,23 @@ def downscaling_bias_check(paths: dict, year_map: dict):
     # ----- extract 2016 raw values for ECDF/Q-Q ------------------------------
     log.info("[bias_check] Extracting RCP 2016 raw values …")
 
-    raw_nc_26 = str(
-        Path(wind_dir) /
-        f"wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_rcp26.nc"
-    )
-    raw_nc_85 = str(
-        Path(wind_dir) /
-        f"wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_rcp85.nc"
-    )
+    raw_nc_26 = str(Path(wind_dir) / CLIMATE_3H_FILE_NAME.format(rcp="rcp26"))
+    raw_nc_85 = str(Path(wind_dir) / CLIMATE_3H_FILE_NAME.format(rcp="rcp85"))
 
     tree_raw, n_lons_raw = _build_tree_from_nc(raw_nc_26)
     u_cells_raw  = np.unique(_assign_cells(gdf, tree_raw))
     u_rows_raw   = u_cells_raw // n_lons_raw
     u_cols_raw   = u_cells_raw % n_lons_raw
 
-    ws_rcp26 = _extract_values(raw_nc_26, YEAR, u_rows_raw, u_cols_raw, STEPS_3H)
-    ws_rcp85 = _extract_values(raw_nc_85, YEAR, u_rows_raw, u_cols_raw, STEPS_3H)
+    ws_rcp26 = _extract_values(raw_nc_26, CLIMATE_WIND_VARIABLE, YEAR, u_rows_raw, u_cols_raw, STEPS_3H)
+    ws_rcp85 = _extract_values(raw_nc_85, CLIMATE_WIND_VARIABLE, YEAR, u_rows_raw, u_cols_raw, STEPS_3H)
 
     # extract historic 2016 values
     log.info("[bias_check] Extracting historic 2016 values …")
     ds_hist = xr.open_dataset(
         str(hist_nc), chunks={"time": 720, "lat": -1, "lon": -1}
     )
-    da_hist = ds_hist["historical_wind_speed"]
+    da_hist = ds_hist[WIND_SPEED_VARIABLE]
     tree_hist, n_lons_hist = _build_kdtree(da_hist)
     u_cells_hist = np.unique(_assign_cells(gdf, tree_hist))
     u_rows_hist  = u_cells_hist // n_lons_hist
@@ -583,7 +561,7 @@ def downscaling_bias_check(paths: dict, year_map: dict):
             actual_year = year_map[rcp].get(nominal_year)
             if actual_year is None:
                 continue
-            diag_path = Path(ds_dir) / f"wind_means_diagnostic_{rcp}_{actual_year}.nc"
+            diag_path = validation_dir / DOWNSCALING_DIAGNOSTIC_FILE_NAME.format(rcp=rcp, climate_year=actual_year)
             if not diag_path.exists():
                 diag_data[(rcp, nominal_year)] = None
                 continue
@@ -659,9 +637,7 @@ def downscaling_bias_check(paths: dict, year_map: dict):
             actual_year = year_map[rcp].get(nominal_year)
             if actual_year is None:
                 continue
-            nc_file = Path(ds_dir) / f"wind_speed_100m_downscaled_{rcp}_{actual_year}.nc"
-            if not nc_file.exists():
-                nc_file = Path(ds_dir) / f"wind_speed_100m_downscaled_{rcp}.nc"
+            nc_file = Path(ds_dir) / DOWNSCALED_FILE_NAME.format(rcp=rcp, climate_year=actual_year)
             if not nc_file.exists():
                 continue
             tree_ds, n_lons_ds = _build_tree_from_nc(str(nc_file))
@@ -669,7 +645,7 @@ def downscaling_bias_check(paths: dict, year_map: dict):
             u_rows_ds  = u_cells_ds // n_lons_ds
             u_cols_ds  = u_cells_ds % n_lons_ds
             vals = _extract_values(
-                str(nc_file), actual_year, u_rows_ds, u_cols_ds, HOURS_PER_YEAR
+                str(nc_file), WIND_SPEED_VARIABLE, actual_year, u_rows_ds, u_cols_ds, HOURS_PER_YEAR
             )
             if vals is None or len(vals) == 0:
                 continue
@@ -701,31 +677,21 @@ def downscaling_bias_check(paths: dict, year_map: dict):
 # 5. cf_annual_maps
 # =============================================================================
 
-def cf_annual_maps(paths: dict, year_map: dict, scenarios: list):
+def cf_annual_maps(config: PipelineConfig):
     """
     Annual mean CF TIFs at 265 m per RCP/year.
     Masks to valid WindTopo pixels.
     """
-    import xarray as xr
+    year_map = get_year_maps(config)
+    scenarios = config.processing.rcps
     from dask import compute as dask_compute
 
-    cf_dir   = paths["wind_capacity_factor_dir"]
-    hist_nc  = Path(paths["wind_historical_nc_dir"]) / "WindTopo_windspeed_100m_res5x.nc"
-    od = out_dir("cf_annual_maps")
+    hist_nc  = config.paths.wind_historical_nc_dir / WINDTOPO_NC_FILE_NAME
+    od = out_dir(config, "cf_annual_maps")
 
     for rcp in scenarios:
-        nc_path = Path(cf_dir) / f"wind_power_{rcp}.nc"
-        zarr_path = Path(cf_dir) / f"wind_power_{rcp}.zarr"
-
-        if nc_path.exists():
-            ds = xr.open_dataset(str(nc_path))
-        elif zarr_path.exists():
-            ds = xr.open_zarr(str(zarr_path))
-        else:
-            log.warning(f"[cf_maps] No CF file found for {rcp}, skipping.")
-            continue
-
-        cf_var = list(ds.data_vars)[0]
+        ds = read_capacity_factors(config, rcp).to_dataset()
+        cf_var = CAPACITY_FACTOR_VARIABLE
         log.info(f"[cf_maps] {rcp}: variable '{cf_var}', shape {ds[cf_var].shape}")
 
         rows = []
@@ -766,29 +732,20 @@ def cf_annual_maps(paths: dict, year_map: dict, scenarios: list):
 # 6. cf_boxplots
 # =============================================================================
 
-def cf_boxplots(paths: dict, year_map: dict, scenarios: list):
+def cf_boxplots(config: PipelineConfig):
     """
     PNG boxplots of grid-cell CF distribution per RCP/year.
     """
-    import xarray as xr
+    year_map = get_year_maps(config)
+    scenarios = config.processing.rcps
     import matplotlib.pyplot as plt
 
-    cf_dir  = paths["wind_capacity_factor_dir"]
-    hist_nc = Path(paths["wind_historical_nc_dir"]) / "WindTopo_windspeed_100m_res5x.nc"
-    od = out_dir("cf_boxplots")
+    hist_nc = config.paths.wind_historical_nc_dir / WINDTOPO_NC_FILE_NAME
+    od = out_dir(config, "cf_boxplots")
 
     for rcp in scenarios:
-        nc_path   = Path(cf_dir) / f"wind_power_{rcp}.nc"
-        zarr_path = Path(cf_dir) / f"wind_power_{rcp}.zarr"
-        if nc_path.exists():
-            ds = xr.open_dataset(str(nc_path))
-        elif zarr_path.exists():
-            ds = xr.open_zarr(str(zarr_path))
-        else:
-            log.warning(f"[cf_boxplots] No CF file for {rcp}, skipping.")
-            continue
-
-        cf_var = list(ds.data_vars)[0]
+        ds = read_capacity_factors(config, rcp).to_dataset()
+        cf_var = CAPACITY_FACTOR_VARIABLE
         source_years = sorted(year_map[rcp].values())
 
         percentiles = [0.05, 0.25, 0.5, 0.75, 0.95]
@@ -836,7 +793,7 @@ def cf_boxplots(paths: dict, year_map: dict, scenarios: list):
 # 7. cf_spatial_comparison
 # =============================================================================
 
-def cf_spatial_comparison(paths: dict):
+def cf_spatial_comparison(config: PipelineConfig):
     """
     SVG side-by-side map of mean-CF TIFs for rcp26 vs rcp85.
     """
@@ -846,8 +803,8 @@ def cf_spatial_comparison(paths: dict):
     import matplotlib.colors as mcolors
     import matplotlib.patches as mpatches
 
-    cf_tif_dir = paths["capacity_factor_mean_tif_dir"]
-    od = out_dir("cf_spatial_comparison")
+    cf_tif_dir = config.paths.capacity_factor_mean_tif_dir
+    od = out_dir(config, "cf_spatial_comparison")
 
     BINS = [0.12, 0.15, 0.20, 0.25, 0.30]
     try:
@@ -899,10 +856,7 @@ def cf_spatial_comparison(paths: dict):
 
     rcp_tifs = {}
     for rcp in ["rcp26", "rcp85"]:
-        candidate = Path(cf_tif_dir) / f"{rcp}_mean_cf.tif"
-        if not candidate.exists():
-            # also try resampled variant
-            candidate = Path(cf_tif_dir) / f"climate_cf_mean_{rcp}_resampled.tif"
+        candidate = Path(cf_tif_dir) / CF_MEAN_MASK_GRID_TIF_FILE_NAME.format(rcp=rcp)
         if not candidate.exists():
             log.warning(f"[cf_comparison] TIF for {rcp} not found in {cf_tif_dir}")
             return
@@ -933,7 +887,7 @@ def cf_spatial_comparison(paths: dict):
 # 8. cf_dashboard
 # =============================================================================
 
-def cf_dashboard(paths: dict):
+def cf_dashboard(config: PipelineConfig):
     """
     Interactive Dash app for CF mean rasters.  Blocks until stopped (Ctrl-C).
     """
@@ -944,13 +898,11 @@ def cf_dashboard(paths: dict):
     import dash
     from dash import dcc, html, Input, Output, State
 
-    cf_tif_dir = paths["capacity_factor_mean_tif_dir"]
+    cf_tif_dir = config.paths.capacity_factor_mean_tif_dir
 
     raster_paths = {}
     for rcp in ["rcp26", "rcp85"]:
-        candidate = Path(cf_tif_dir) / f"{rcp}_mean_cf.tif"
-        if not candidate.exists():
-            candidate = Path(cf_tif_dir) / f"climate_cf_mean_{rcp}_resampled.tif"
+        candidate = Path(cf_tif_dir) / CF_MEAN_MASK_GRID_TIF_FILE_NAME.format(rcp=rcp)
         if not candidate.exists():
             log.error(f"[cf_dashboard] TIF for {rcp} not found — cannot start dashboard.")
             return
@@ -1119,25 +1071,23 @@ def cf_dashboard(paths: dict):
 # 9. turbine_annual_cf
 # =============================================================================
 
-def turbine_annual_cf(paths: dict, year_map: dict, scenarios: list,
-                       performance: dict):
+def turbine_annual_cf(config: PipelineConfig):
     """
     Excel per-turbine annual CF + annual energy for each RCP/Nexus-E year.
     """
-    import xarray as xr
+    year_map = get_year_maps(config)
+    scenarios = config.processing.rcps
     import geopandas as gpd
 
-    cf_dir   = paths["wind_capacity_factor_dir"]
-    geo_dir  = paths["turbine_placement_geojson_dir"]
-    node_id_col: str = paths.get("_node_id_col", "node_id")
-    available_ram_gb: float = performance.get("available_ram_gb", 0)
+    geo_dir  = config.paths.turbine_placement_geojson_dir
+    node_id_col = f"node_{config.processing.strgrid}"
 
     geojson_candidates = sorted(Path(geo_dir).glob("*.geojson"))
     if not geojson_candidates:
         log.error("[turbine_cf] No GeoJSON found — skipping.")
         return
 
-    od = out_dir("turbine_annual_cf")
+    od = out_dir(config, "turbine_annual_cf")
 
     for geojson in geojson_candidates:
         dataset_name = geojson.stem.replace("turbine_placement_", "")
@@ -1150,17 +1100,8 @@ def turbine_annual_cf(paths: dict, year_map: dict, scenarios: list,
         records = []
 
         for rcp in scenarios:
-            nc_path   = Path(cf_dir) / f"wind_power_{rcp}.nc"
-            zarr_path = Path(cf_dir) / f"wind_power_{rcp}.zarr"
-            if nc_path.exists():
-                ds = xr.open_dataset(str(nc_path), chunks={})
-            elif zarr_path.exists():
-                ds = xr.open_zarr(str(zarr_path), chunks={})
-            else:
-                log.warning(f"[turbine_cf] No CF file for {rcp}, skipping.")
-                continue
-
-            cf_var = list(ds.data_vars)[0]
+            ds = read_capacity_factors(config, rcp).to_dataset()
+            cf_var = CAPACITY_FACTOR_VARIABLE
             da = ds[cf_var]
 
             kdtree, n_lons = _build_kdtree(da)
@@ -1169,7 +1110,7 @@ def turbine_annual_cf(paths: dict, year_map: dict, scenarios: list,
             source_years = sorted(set(year_map[rcp].values()))
             year_cache: dict = {}
             for sy in source_years:
-                arr = _preload_year(da, sy, available_ram_gb, HOURS_PER_YEAR)
+                arr = _preload_year(da, sy, HOURS_PER_YEAR)
                 year_cache[sy] = arr
 
             for nexus_year, source_year in sorted(year_map[rcp].items()):
@@ -1216,8 +1157,8 @@ def turbine_annual_cf(paths: dict, year_map: dict, scenarios: list,
             (df_pivot["rcp85_cf_mean"] - df_pivot["rcp26_cf_mean"])
             / df_pivot["rcp85_cf_mean"]
         )
-        df_pivot["E_ann_rcp26"] = df_pivot["rcp26_cf_mean"] * TURBINE_MW * HOURS_PER_YEAR
-        df_pivot["E_ann_rcp85"] = df_pivot["rcp85_cf_mean"] * TURBINE_MW * HOURS_PER_YEAR
+        df_pivot["E_ann_rcp26"] = df_pivot["rcp26_cf_mean"] * config.processing.turbine_capacity_mw * HOURS_PER_YEAR
+        df_pivot["E_ann_rcp85"] = df_pivot["rcp85_cf_mean"] * config.processing.turbine_capacity_mw * HOURS_PER_YEAR
         df_pivot["E_ann_diff"]  = (
             (df_pivot["E_ann_rcp85"] - df_pivot["E_ann_rcp26"])
             / df_pivot["E_ann_rcp85"]
@@ -1236,22 +1177,21 @@ def turbine_annual_cf(paths: dict, year_map: dict, scenarios: list,
 # 10. turbine_annual_wind
 # =============================================================================
 
-def turbine_annual_wind(paths: dict, year_map: dict, scenarios: list,
-                         performance: dict):
+def turbine_annual_wind(config: PipelineConfig):
     """
     Excel + PNG scatter/timeseries for per-turbine annual wind speed (all years).
     """
+    year_map = get_year_maps(config)
+    scenarios = config.processing.rcps
     import xarray as xr
     import geopandas as gpd
     import matplotlib.pyplot as plt
 
-    wind_dir  = paths["climate_3h_11km_dir"]
-    geo_dir   = paths["turbine_placement_geojson_dir"]
-    hist_nc   = Path(paths["wind_historical_nc_dir"]) / "WindTopo_windspeed_100m_res5x.nc"
-    node_id_col: str = paths.get("_node_id_col", "node_id")
-    available_ram_gb: float = performance.get("available_ram_gb", 0)
+    wind_dir  = config.paths.climate_3h_11km_dir
+    geo_dir   = config.paths.turbine_placement_geojson_dir
+    hist_nc   = config.paths.wind_historical_nc_dir / WINDTOPO_NC_FILE_NAME
+    node_id_col = f"node_{config.processing.strgrid}"
 
-    WIND_PATTERN = "wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_{rcp}.nc"
     STEPS_3H = 2920
     HIST_FILL = -9999.0
     EXTRA_YEAR = 2016
@@ -1261,8 +1201,8 @@ def turbine_annual_wind(paths: dict, year_map: dict, scenarios: list,
         log.error("[turbine_wind] No GeoJSON found — skipping.")
         return
 
-    pc_ws, pc_cf = _load_power_curve()
-    od = out_dir("turbine_annual_wind")
+    capacity_factor_of_wind = get_capacity_factor_of_wind(config)
+    od = out_dir(config, "turbine_annual_wind")
 
     for geojson in geojson_candidates:
         dataset_name = geojson.stem.replace("turbine_placement_", "")
@@ -1276,12 +1216,12 @@ def turbine_annual_wind(paths: dict, year_map: dict, scenarios: list,
         # all-years CF timeseries
         rcp_cf_all: dict = {}
         for rcp in scenarios:
-            nc_file = Path(wind_dir) / WIND_PATTERN.format(rcp=rcp)
+            nc_file = Path(wind_dir) / CLIMATE_3H_FILE_NAME.format(rcp=rcp)
             if not nc_file.exists():
                 log.warning(f"[turbine_wind] {nc_file} not found, skipping {rcp}")
                 continue
             ds = xr.open_dataset(str(nc_file), chunks={"time": -1, "lat": -1, "lon": -1})
-            da = ds[list(ds.data_vars)[0]]
+            da = ds[CLIMATE_WIND_VARIABLE]
 
             kdtree, n_lons = _build_kdtree(da)
             cell_indices = _assign_cells(gdf, kdtree)
@@ -1297,9 +1237,9 @@ def turbine_annual_wind(paths: dict, year_map: dict, scenarios: list,
 
             rcp_cf_all[rcp] = {}
             for year in available_years:
-                arr = _preload_year(da, year, available_ram_gb, STEPS_3H)
+                arr = _preload_year(da, year, STEPS_3H)
                 profiles = arr[:, u_rows, u_cols]
-                cf_profiles = np.interp(profiles, pc_ws, pc_cf, left=0.0, right=pc_cf[-1])
+                cf_profiles = capacity_factor_of_wind(profiles)
                 unique_cf   = cf_profiles.mean(axis=0)
                 turbine_cf  = unique_cf[inverse]
                 rcp_cf_all[rcp][year] = float(turbine_cf.mean())
@@ -1390,11 +1330,11 @@ def turbine_annual_wind(paths: dict, year_map: dict, scenarios: list,
         records_excel = []
 
         for rcp in scenarios:
-            nc_file = Path(wind_dir) / WIND_PATTERN.format(rcp=rcp)
+            nc_file = Path(wind_dir) / CLIMATE_3H_FILE_NAME.format(rcp=rcp)
             if not nc_file.exists():
                 continue
             ds = xr.open_dataset(str(nc_file), chunks={"time": -1, "lat": -1, "lon": -1})
-            da = ds[list(ds.data_vars)[0]]
+            da = ds[CLIMATE_WIND_VARIABLE]
 
             kdtree, n_lons = _build_kdtree(da)
             cell_indices = _assign_cells(gdf, kdtree)
@@ -1405,7 +1345,7 @@ def turbine_annual_wind(paths: dict, year_map: dict, scenarios: list,
             year_cache: dict = {}
             for sy in source_years:
                 try:
-                    year_cache[sy] = _preload_year(da, sy, available_ram_gb, STEPS_3H)
+                    year_cache[sy] = _preload_year(da, sy, STEPS_3H)
                 except ValueError as e:
                     log.warning(f"[turbine_wind] {rcp} year {sy}: {e}")
 
@@ -1419,7 +1359,7 @@ def turbine_annual_wind(paths: dict, year_map: dict, scenarios: list,
                 profiles = arr[:, u_rows, u_cols]
                 unique_ws  = profiles.mean(axis=0)
                 unique_ws3 = (profiles ** 3).mean(axis=0)
-                cf_profiles = np.interp(profiles, pc_ws, pc_cf, left=0.0, right=pc_cf[-1])
+                cf_profiles = capacity_factor_of_wind(profiles)
                 unique_cf   = cf_profiles.mean(axis=0)
                 ws_all  = unique_ws[inverse]
                 ws3_all = unique_ws3[inverse]
@@ -1441,7 +1381,7 @@ def turbine_annual_wind(paths: dict, year_map: dict, scenarios: list,
         # historical 2016
         if hist_nc.exists():
             ds_h = xr.open_dataset(str(hist_nc), chunks={"time": 720, "lat": -1, "lon": -1})
-            da_h = ds_h["historical_wind_speed"]
+            da_h = ds_h[WIND_SPEED_VARIABLE]
             kdtree_h, n_lons_h = _build_kdtree(da_h)
             cell_idx_h = _assign_cells(gdf, kdtree_h)
             unique_cells_h, inverse_h = np.unique(cell_idx_h, return_inverse=True)
@@ -1459,7 +1399,7 @@ def turbine_annual_wind(paths: dict, year_map: dict, scenarios: list,
 
             unique_ws_h  = np.nanmean(prof_h, axis=0)
             unique_ws3_h = np.nanmean(prof_h ** 3, axis=0)
-            cf_h_prof    = np.interp(prof_h, pc_ws, pc_cf, left=0.0, right=pc_cf[-1])
+            cf_h_prof    = capacity_factor_of_wind(prof_h)
             unique_cf_h  = cf_h_prof.mean(axis=0)
 
             for i, row in enumerate(gdf.itertuples()):
@@ -1522,53 +1462,39 @@ def turbine_annual_wind(paths: dict, year_map: dict, scenarios: list,
 # Entry point
 # =============================================================================
 
-def main():
-    pipeline_cfg, analysis_cfg = load_configs()
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Analyses and plots of the pipeline outputs.")
+    parser.add_argument("--config", type=Path, default=DEFAULT_PIPELINE_CONFIG, help="Pipeline playlist TOML")
+    parser.add_argument("--analysis-config", type=Path, default=DEFAULT_ANALYSIS_CONFIG,
+                        help="Analysis playlist TOML with the [run] flags")
+    args = parser.parse_args()
+    config = read_config(args.config)
+    run = read_analysis_flags(args.analysis_config)
 
-    run  = analysis_cfg.get("run", {})
-    proc = analysis_cfg.get("processing", {})
-    scenarios    = proc.get("scenarios", ["rcp26", "rcp85"])
-    year_map_raw = build_year_map(analysis_cfg)
-
-    paths = dict(pipeline_cfg.get("paths", {}))
-    perf  = pipeline_cfg.get("performance", {})
-    paths["_performance"] = perf
-    paths["_node_id_col"] = f"node_{pipeline_cfg.get('processing', {}).get('strgrid')}"
-
-    log.info("run_analysis.py starting …")
-    log.info(f"Scenarios: {scenarios}")
-    log.info(f"Year map: {year_map_raw}")
+    log.info("run_analysis.py starting ...")
+    log.info(f"RCPs: {config.processing.rcps}")
+    log.info(f"Year map: {get_year_maps(config)}")
     log.info(f"Active analyses: {[k for k, v in run.items() if v]}")
 
-    if run.get("coarse_wind_annual_maps"):
-        coarse_wind_annual_maps(paths, year_map_raw, scenarios)
-
-    if run.get("historical_wind_maps"):
-        historical_wind_maps(paths)
-
-    if run.get("downscaled_wind_maps"):
-        downscaled_wind_maps(paths, year_map_raw, scenarios)
-
-    if run.get("downscaling_bias_check"):
-        downscaling_bias_check(paths, year_map_raw)
-
-    if run.get("cf_annual_maps"):
-        cf_annual_maps(paths, year_map_raw, scenarios)
-
-    if run.get("cf_boxplots"):
-        cf_boxplots(paths, year_map_raw, scenarios)
-
-    if run.get("cf_spatial_comparison"):
-        cf_spatial_comparison(paths)
-
-    if run.get("turbine_annual_cf"):
-        turbine_annual_cf(paths, year_map_raw, scenarios, perf)
-
-    if run.get("turbine_annual_wind"):
-        turbine_annual_wind(paths, year_map_raw, scenarios, perf)
-
-    if run.get("cf_dashboard"):
-        cf_dashboard(paths)
+    analyses = {
+        "coarse_wind_annual_maps": coarse_wind_annual_maps,
+        "historical_wind_maps": historical_wind_maps,
+        "downscaled_wind_maps": downscaled_wind_maps,
+        "downscaling_bias_check": downscaling_bias_check,
+        "cf_annual_maps": cf_annual_maps,
+        "cf_boxplots": cf_boxplots,
+        "cf_spatial_comparison": cf_spatial_comparison,
+        "turbine_annual_cf": turbine_annual_cf,
+        "turbine_annual_wind": turbine_annual_wind,
+        "cf_dashboard": cf_dashboard,   # last: blocks until stopped
+    }
+    unknown = sorted(set(run) - set(analyses))
+    if unknown:
+        raise ValueError(f"Unknown analyses in [run]: {unknown}. Allowed: {sorted(analyses)}")
+    with dask.config.set(scheduler="threads", num_workers=config.performance.dask_threads):
+        for name, analysis in analyses.items():
+            if run.get(name):
+                analysis(config)
 
     log.info("run_analysis.py finished.")
 
