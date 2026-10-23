@@ -2,11 +2,6 @@ import os
 import time
 from pathlib import Path
 
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
-
 import numpy as np
 import dask
 import xarray as xr
