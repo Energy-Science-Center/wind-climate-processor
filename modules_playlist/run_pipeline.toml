@@ -2,13 +2,13 @@
 # Pipeline run control
 # =============================================================================
 [run]
-observations           = false   # Stage 0: TIFs → WindTopo NC + mean TIF (run once before first use)
-downscaling            = false   # Stage 1: QDM bias correction → wind_speed_100m_downscaled_{rcp}.nc
-downscaling_validation = false   # Stage 1.1 validation (optional): diagnostics → downscaling_validation/
-capacity_factors       = false    # Stage 2: power curve lookup  → wind_power_{rcp}.nc
-turbine_placement      = false   # Stage 3: turbine placement   → turbine_placement_{mask}_{rcp}.geojson
-node_aggregation       = false   # Stage 4: node aggregation    → node_dict_{mask}_{rcp}.nc
-nexuse_export          = true   # Stage 5: Nexus-E export      → profiles.csv + gens.csv
+observations           = false   # Stage 0: WindTopo TIFs -> WindTopo_windspeed_100m_res5x.nc (once)
+downscaling            = false   # Stage 1: pooled QDM -> wind_speed_100m_downscaled_{rcp}_{climate_year}.nc
+downscaling_validation = false   # Stage 1.1 (optional): diagnostics -> downscaling_validation_dir
+capacity_factors       = false    # Stage 2: power curve -> temp/capacity_factor_{rcp}_{climate_year}.nc
+turbine_placement      = false   # Stage 3: placement -> combined/turbine_placement_{mask}.geojson
+node_aggregation       = false   # Stage 4: node aggregation -> node_profiles_{mask}_{rcp}.nc
+nexuse_export          = true   # Stage 5: Nexus-E export -> {mask}_{rcp}/profiles.csv + gens.csv
 
 # =============================================================================
 # Processing parameters (shared across all steps)
@@ -25,7 +25,7 @@ placement_min_distance_m = 500    # Stage 3: minimum distance between two turbin
 # placement_masks = ["CH3Div_pa_current_adjusted__Wind_Szenario3", "CH3Div_pa_current_adjusted__WindStrict_Szenario3", "CH3Div_pa_target_adjusted__Wind_Szenario3", "CH3Div_pa_target_adjusted__WindStrict_Szenario3"]
 # placement_masks = ["CH3Div_pa_target_adjusted__WindStrict_Szenario3"]
 
-single_mask     = false            # true = only first mask (for testing)
+single_mask     = false            # true = only the first mask (alphabetical) in all stages
 
 # --- Stage 0 ---
 windtopo_full_year = true          # false = first TIF only (~6 h), for a quick spatial check
@@ -35,7 +35,7 @@ recompute_cached_files = false   # true: recompute files that stages reuse when 
 reference_years    = [2016, 2035]  # pooled_percentile_qdm: model reference years, taken from each RCP's own file
 n_percentiles      = 99            # pooled_percentile_qdm: percentile levels between 1 % and 99 %
 
-# --- Stage 1 test (test_downscaling_region.py) ---
+# --- experiments/compare_downscaling_region.py (not used by the pipeline) ---
 [test_region]
 lat = [46.45, 47.0]                # Jura W + Plateau W: 13,972 valid WindTopo pixels, 63 coarse cells
 lon = [6.0, 7.3]
@@ -76,7 +76,7 @@ analysis_output_dir           = "data/4_plots"
 dask_threads            = 36   # threads of the Dask computations in Stages 2 and 4
 
 # =============================================================================
-# Year mapping: nexus_year → source_year in capacity factor NC
+# Year mapping: Nexus-E year -> climate model year (the European cost years, see README)
 # =============================================================================
 [year_map.rcp26]
 "2030" = 2030
@@ -89,8 +89,8 @@ dask_threads            = 36   # threads of the Dask computations in Stages 2 an
 "2050" = 2051
 
 # =============================================================================
-# Cost scenario (export_nexuse_files step)
+# Cost data (Stage 5)
 # =============================================================================
 [costs]
-data_dir      = "H:/repos/nexus-e-framework/nexus_e/core_modules/update_inv_costs/cost_data"
+data_dir      = "H:/repos/nexus-e-psl-server/nexus-e-framework/nexus_e/core_modules/update_inv_costs/cost_data"
 cost_scenario = "Reference"    # Low | Reference | High
