@@ -31,7 +31,7 @@ DEFAULT_CONFIG_PATH = Path(__file__).parent / "modules_playlist" / "run_pipeline
 
 # Stages whose main() takes the PipelineConfig; the others still read get_legacy_overrides().
 STAGES_TAKING_CONFIG = {"observations", "downscaling", "downscaling_validation",
-                        "capacity_factors", "turbine_placement"}
+                        "capacity_factors", "turbine_placement", "node_aggregation"}
 
 # A stage is skipped (and counted as failed) when its prerequisite failed in this run.
 STAGE_PREREQUISITES = {

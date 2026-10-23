@@ -1,16 +1,21 @@
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 
+from climate_to_nexus.config import get_config
 from climate_to_nexus.node_aggregation import NodeDictClimate
+from tests.climate_to_nexus.test_config import PLAYLIST
 
-# Default turbine capacity in NodeDictClimate (MW)
+# turbine_capacity_mw of the test playlist (MW)
 TURBINE_MW = 2.35
 
 
 @pytest.fixture
 def processor() -> NodeDictClimate:
-    return NodeDictClimate()
+    # The Voronoi shapefile is only read when a GeoJSON has no node column; these tests never read one.
+    return NodeDictClimate(get_config(PLAYLIST), voronoi_shp=Path("any_unused.shp"))
 
 
 class TestAssignCfBins:

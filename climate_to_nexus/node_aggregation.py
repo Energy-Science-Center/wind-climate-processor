@@ -48,6 +48,7 @@ from scipy.spatial import KDTree
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
+from climate_to_nexus.config import PipelineConfig
 from climate_to_nexus.constants import (
     CAPACITY_FACTOR_FILE_NAME,
     CF_BIN_DISPLAY_LABELS,
@@ -66,87 +67,20 @@ from climate_to_nexus.constants import (
 
 
 # =============================================================================
-# Configuration
+# Strgrid files
 # =============================================================================
 
-def _deep_merge(base: dict, overrides: dict) -> dict:
-    """Recursively merge overrides into base (in-place). Returns base."""
-    for k, v in overrides.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
-            _deep_merge(base[k], v)
-        else:
-            base[k] = v
-    return base
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(levelname)s - %(message)s",
-)
-
-
-# =============================================================================
-# Strgrid path resolver
-# =============================================================================
-
-def _resolve_strgrid_paths(config: dict) -> None:
-    """
-    Resolve voronoi_shp and node_codes from strgrid_dir + strgrid version,
-    and inject them into config["paths"] in-place.
-
-    Expected folder layout under strgrid_dir:
-        strgird{year}/
-            nodeCodes_strgrid{year}.xlsx
-            strgird{year}_shp/
-                *.shp
-
-    processing.strgrid must be "strgrid2017" or "strgrid2040".
-    """
-    strgrid = config.get("processing", {}).get("strgrid")
-    if not strgrid:
-        return
-
-    strgrid_dir = config.get("paths", {}).get("strgrid_dir")
-    if not strgrid_dir:
-        raise ValueError(
-            "processing.strgrid is set but paths.strgrid_dir is missing in config"
-        )
-
-    year = strgrid.replace("strgrid", "")           # "2017" or "2040"
-    subfolder  = Path(strgrid_dir) / f"strgird{year}"
-    shp_folder = subfolder / f"strgird{year}_shp"
-    node_codes = subfolder / f"nodeCodes_strgrid{year}.xlsx"
-
-    # Voronoi shapefile
-    shp_files = list(shp_folder.glob("*.shp")) if shp_folder.exists() else []
+def find_voronoi_shapefile(config: PipelineConfig) -> Path:
+    """Return the Voronoi shapefile of the configured strgrid (first .shp in its folder); raise if none."""
+    shp_files = sorted(config.voronoi_shp_dir.glob("*.shp")) if config.voronoi_shp_dir.exists() else []
     if not shp_files:
         raise FileNotFoundError(
-            f"Voronoi shapefile not found for strgrid='{strgrid}'.\n"
-            f"  Looked in:        {shp_folder}\n"
+            f"Voronoi shapefile not found for strgrid='{config.processing.strgrid}'.\n"
+            f"  Looked in:        {config.voronoi_shp_dir}\n"
             f"  Expected pattern: *.shp"
         )
-
-    # nodeCodes
-    if not node_codes.exists():
-        raise FileNotFoundError(
-            f"nodeCodes file not found for strgrid='{strgrid}'.\n"
-            f"  Looked in:      {subfolder}\n"
-            f"  Expected name:  nodeCodes_strgrid{year}.xlsx"
-        )
-
-    config.setdefault("paths", {})
-    config["paths"]["voronoi_shp"] = str(shp_files[0])
-    config["paths"]["node_codes"]  = str(node_codes)
-    logging.info(f"strgrid='{strgrid}': voronoi_shp → {shp_files[0].name}")
-    logging.info(f"strgrid='{strgrid}': node_codes  → {node_codes.name}")
-
-    # Node-level outputs are specific to this strgrid version — append it as
-    # the final path segment so different strgrid runs never overwrite each other.
-    # run_pipeline.py shares one [paths] dict across stages, so this must be
-    # idempotent against being called more than once on the same dict.
-    for key in ("node_nc_dir", "node_nc_validation_dir"):
-        base_dir = config["paths"].get(key)
-        if base_dir and Path(base_dir).name != strgrid:
-            config["paths"][key] = str(Path(base_dir) / strgrid)
+    logging.info(f"strgrid='{config.processing.strgrid}': voronoi_shp → {shp_files[0].name}")
+    return shp_files[0]
 
 
 # =============================================================================
@@ -165,12 +99,12 @@ class NodeDictClimate:
     - Output is saved as NetCDF with dims (node, time, bin).
 
     Example:
-        >>> processor = NodeDictClimate()
-        >>> processor.process()
+        >>> NodeDictClimate(config, find_voronoi_shapefile(config)).process()
     """
 
-    def __init__(self):
-        self.config = {}
+    def __init__(self, config: PipelineConfig, voronoi_shp: Path):
+        self.config = config
+        self.voronoi_shp = voronoi_shp
 
         self.cf_bin_edges = list(CF_BIN_EDGES)
         self.cf_bin_labels = list(CF_BIN_LABELS)
@@ -178,13 +112,12 @@ class NodeDictClimate:
         self.n_bins = len(self.cf_bin_labels)
         self.n_hours = HOURS_PER_YEAR
 
-        self.turbine_capacity_mw = self.config.get("processing", {}).get("turbine_capacity_MW", 2.35)
+        self.turbine_capacity_mw = config.processing.turbine_capacity_mw
 
         self.turbine_placements: Optional[gpd.GeoDataFrame] = None
 
-        perf = self.config.get("performance", {})
-        self.available_ram_gb: float = perf.get("available_ram_gb", 0)
-        dask_threads: int = perf.get("dask_threads", 0)
+        self.available_ram_gb: float = config.performance.available_ram_gb
+        dask_threads: int = config.performance.dask_threads
         if dask_threads > 0:
             dask.config.set(scheduler="threads", num_workers=dask_threads)
 
@@ -195,7 +128,7 @@ class NodeDictClimate:
 
     def process(self) -> None:
         """Run the complete pipeline for all configured RCP scenarios."""
-        rcp_scenarios = self.config.get("processing", {}).get("scenarios", ["rcp26"])
+        rcp_scenarios = self.config.processing.rcps
         for rcp in rcp_scenarios:
             logging.info("=" * 70)
             logging.info(f"Combined placement — {rcp} profiles")
@@ -219,7 +152,7 @@ class NodeDictClimate:
         da = self._load_cf_aligned(rcp)
 
         # Mean CF TIF — use the per-RCP one for CF-bin assignment
-        cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
+        cf_mean_dir = self.config.paths.climate_cf_mean_tif_dir
         mean_tif = os.path.join(cf_mean_dir, CF_MEAN_TIF_FILE_NAME.format(rcp=rcp))
         logging.info(f"Loading mean CF TIF for bin assignment: {mean_tif}")
         da_mean_tif = rxr.open_rasterio(mean_tif, masked=True).squeeze("band", drop=True)
@@ -235,7 +168,7 @@ class NodeDictClimate:
         logging.info(f"KDTree built from {len(flat_lats)} CF grid cells")
 
         # GeoJSONs from the combined placement folder
-        folder_placement = Path(self.config["paths"]["turbine_placement_geojson_dir"]) / COMBINED_PLACEMENT_NAME
+        folder_placement = Path(self.config.paths.turbine_placement_geojson_dir) / COMBINED_PLACEMENT_NAME
         if not folder_placement.exists():
             logging.warning(f"Combined placement folder not found: {folder_placement}")
             return
@@ -244,7 +177,7 @@ class NodeDictClimate:
             logging.warning(f"No GeoJSON files found in {folder_placement}")
             return
 
-        allowed_masks = self.config.get("processing", {}).get("placement_masks")
+        allowed_masks = self.config.processing.placement_masks
         if allowed_masks:
             geojson_files = [
                 f for f in geojson_files
@@ -252,17 +185,10 @@ class NodeDictClimate:
             ]
             logging.info(f"placement_masks filter: {len(geojson_files)} file(s) selected")
 
-        # year_map — same as the normal per-RCP run
-        year_map_raw = self.config.get("year_map", {}).get(rcp, {})
-        if not year_map_raw:
-            raise ValueError(f"No year_map defined for {rcp} in config")
-        year_map = {int(k): v for k, v in year_map_raw.items()}
-
-        src_override = self.config.get("year_source_override", {}).get(rcp, {})
-        for nexus_yr_str, zarr_yr_override in src_override.items():
-            nexus_yr = int(nexus_yr_str)
-            if nexus_yr in year_map:
-                year_map[nexus_yr] = zarr_yr_override
+        # {nexus_year: climate_year}, with year_source_override applied
+        year_map = self.config.get_year_map(rcp)
+        if self.config.year_source_override.get(rcp):
+            logging.info(f"year_source_override [{rcp}]: {self.config.year_source_override[rcp]}")
 
         available_years = set(da["time"].dt.year.values)
         skipped = {ny: zy for ny, zy in year_map.items() if zy not in available_years}
@@ -331,7 +257,7 @@ class NodeDictClimate:
 
     def _load_cf_aligned(self, rcp: str) -> xr.DataArray:
         """Load the capacity factor NetCDF of one RCP lazily and crop it to Switzerland."""
-        nc_path = os.path.join(self.config["paths"]["wind_capacity_factor_dir"], CAPACITY_FACTOR_FILE_NAME.format(rcp=rcp))
+        nc_path = os.path.join(self.config.paths.wind_capacity_factor_dir, CAPACITY_FACTOR_FILE_NAME.format(rcp=rcp))
         logging.info(f"Loading nc: {nc_path}")
         ds = xr.open_dataset(nc_path, chunks={})
         var_name = list(ds.data_vars)[0]
@@ -350,7 +276,7 @@ class NodeDictClimate:
 
     def _get_windtopo_bounds(self) -> Tuple[float, float, float, float]:
         """Read WindTopo mask TIF bounds to derive the Switzerland bounding box."""
-        path = self.config["paths"]["wind_topo_mask"]
+        path = self.config.paths.windtopo_mask
         da = rxr.open_rasterio(path, masked=True)
         if da.rio.crs is None:
             da = da.rio.write_crs("EPSG:4326")
@@ -376,14 +302,12 @@ class NodeDictClimate:
         if self.turbine_placements.crs.to_string() != "EPSG:4326":
             self.turbine_placements = self.turbine_placements.to_crs("EPSG:4326")
 
-        strgrid = self.config.get("processing", {}).get("strgrid")
-        if not strgrid:
-            raise ValueError("processing.strgrid must be set to resolve node_id")
+        strgrid = self.config.processing.strgrid
         col_name = f"node_{strgrid}"
 
         if col_name not in self.turbine_placements.columns:
             logging.info(f"No {col_name} in GeoJSON — assigning via Voronoi sjoin")
-            voronoi_path = self.config["paths"]["voronoi_shp"]
+            voronoi_path = self.voronoi_shp
             gdf_voronoi = gpd.read_file(voronoi_path).to_crs("EPSG:4326")
             self.turbine_placements = gpd.sjoin(
                 self.turbine_placements,
@@ -589,7 +513,7 @@ class NodeDictClimate:
           time : hour-of-year index 0..8759
           bin  : CF-bin labels (cat1..cat5)
         """
-        output_dir = self.config["paths"]["node_nc_dir"]
+        output_dir = self.config.node_nc_output_dir
         os.makedirs(output_dir, exist_ok=True)
         nc_path = os.path.join(output_dir, NODE_NC_FILE_NAME.format(name=base_name))
 
@@ -682,7 +606,7 @@ class NodeDictClimate:
         One row per (node_id, year, cf_bin).
         Columns: node_id, year, cf_bin, N, P_MW, CF_mean, E_ann_GWh, h0001..h8760
         """
-        output_dir = self.config["paths"]["node_nc_dir"]
+        output_dir = self.config.node_nc_output_dir
         os.makedirs(output_dir, exist_ok=True)
         csv_path = os.path.join(output_dir, NODE_CSV_FILE_NAME.format(name=base_name))
 
@@ -717,14 +641,14 @@ class NodeDictClimate:
 
     def _create_summary_all_datasets(self) -> None:
         """Load all node_dict_*.nc files and write an Excel summary (one row per node/year/bin)."""
-        output_dir = self.config["paths"]["node_nc_dir"]
-        validation_dir = self.config["paths"]["node_nc_validation_dir"]
+        output_dir = self.config.node_nc_output_dir
+        validation_dir = self.config.node_nc_validation_output_dir
 
         nc_files = sorted(Path(output_dir).glob(f"{NODE_NC_PREFIX}*.nc"))
         if not nc_files:
             logging.warning(f"No NC files found in {output_dir}")
             return
-        allowed_masks = self.config.get("processing", {}).get("placement_masks")
+        allowed_masks = self.config.processing.placement_masks
         if allowed_masks:
             nc_files = [
                 f for f in nc_files
@@ -779,22 +703,6 @@ class NodeDictClimate:
 # Entry point
 # =============================================================================
 
-def main(overrides: dict = None):
-    processor = NodeDictClimate()
-    if overrides:
-        _deep_merge(processor.config, overrides)
-        # Re-apply settings cached in __init__ before overrides were merged
-        perf = processor.config.get("performance", {})
-        processor.available_ram_gb = perf.get("available_ram_gb", processor.available_ram_gb)
-        dask_threads = perf.get("dask_threads", 0)
-        if dask_threads > 0:
-            dask.config.set(scheduler="threads", num_workers=dask_threads)
-        processor.turbine_capacity_mw = processor.config.get("processing", {}).get(
-            "turbine_capacity_MW", processor.turbine_capacity_mw
-        )
-    _resolve_strgrid_paths(processor.config)
-    processor.process()
-
-
-if __name__ == "__main__":
-    main()
+def main(config: PipelineConfig) -> None:
+    """Write one node NetCDF (and CSV) per mask and RCP, and the summary Excel of all node NetCDFs."""
+    NodeDictClimate(config, find_voronoi_shapefile(config)).process()
