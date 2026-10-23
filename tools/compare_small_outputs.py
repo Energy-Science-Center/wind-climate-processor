@@ -6,7 +6,7 @@ ignored. Values are compared per file type (NetCDF, GeoTIFF, CSV, GeoJSON, Excel
 
 Run from the repository root:
     python -m tools.compare_small_outputs data/small/reference/<commit> data/small/output
-    [--rename old_text=new_text ...] [--rtol 0]
+    [--rename old_text=new_text ...] [--rename-variable old_name=new_name ...] [--rtol 0]
 """
 
 import argparse
@@ -70,10 +70,15 @@ def get_array_differences(name: str, reference: np.ndarray, new: np.ndarray, rto
     return [message]
 
 
-def compare_netcdf(reference_path: Path, new_path: Path, rtol: float) -> list[str]:
-    """Compare variables, coordinates and dataset attributes of two NetCDF files."""
-    with xr.open_dataset(reference_path, decode_timedelta=False) as reference, \
+def compare_netcdf(reference_path: Path, new_path: Path, rtol: float, variable_renames: dict[str, str]) -> list[str]:
+    """Compare variables, coordinates and dataset attributes of two NetCDF files.
+
+    variable_renames maps reference variable names to their new names.
+    """
+    with xr.open_dataset(reference_path, decode_timedelta=False) as reference_file, \
             xr.open_dataset(new_path, decode_timedelta=False) as new:
+        reference = reference_file.rename(
+            {old: new_name for old, new_name in variable_renames.items() if old in reference_file.variables})
         differences = []
         if set(reference.variables) != set(new.variables):
             differences.append(f"variables {sorted(reference.variables)} -> {sorted(new.variables)}")
@@ -144,11 +149,11 @@ def compare_excel(reference_path: Path, new_path: Path, rtol: float) -> list[str
     return differences
 
 
-def compare_file(reference_path: Path, new_path: Path, rtol: float) -> list[str]:
+def compare_file(reference_path: Path, new_path: Path, rtol: float, variable_renames: dict[str, str]) -> list[str]:
     """Compare two files of the same type; files of other types only need to exist."""
     suffix = reference_path.suffix.lower()
     if suffix == ".nc":
-        return compare_netcdf(reference_path, new_path, rtol)
+        return compare_netcdf(reference_path, new_path, rtol, variable_renames)
     if suffix in (".tif", ".tiff"):
         return compare_geotiff(reference_path, new_path, rtol)
     if suffix == ".csv":
@@ -161,7 +166,7 @@ def compare_file(reference_path: Path, new_path: Path, rtol: float) -> list[str]
 
 
 def compare_folders(reference_dir: Path, new_dir: Path, renames: list[tuple[str, str]],
-                    rtol: float) -> list[FileComparison]:
+                    rtol: float, variable_renames: dict[str, str]) -> list[FileComparison]:
     """Compare all files of two output folders; missing and extra files count as differences."""
     reference_files = get_files_by_key(reference_dir, renames)
     new_files = get_files_by_key(new_dir, [])
@@ -172,7 +177,8 @@ def compare_folders(reference_dir: Path, new_dir: Path, renames: list[tuple[str,
         elif key not in reference_files:
             results.append(FileComparison(key, ["not in the reference"]))
         else:
-            results.append(FileComparison(key, compare_file(reference_files[key], new_files[key], rtol)))
+            results.append(FileComparison(key, compare_file(reference_files[key], new_files[key], rtol,
+                                                                variable_renames)))
     return results
 
 
@@ -204,9 +210,11 @@ def main() -> None:
     parser.add_argument("new_dir", type=Path)
     parser.add_argument("--rename", type=parse_rename, action="append", default=[],
                         help="Text in reference paths replaced before matching, e.g. node_dict_=node_profiles_")
+    parser.add_argument("--rename-variable", type=parse_rename, action="append", default=[],
+                        help="NetCDF variable of the reference renamed before comparing, e.g. wind100m=wind_speed_100m")
     parser.add_argument("--rtol", type=float, default=0.0, help="Relative tolerance for numbers (default exact)")
     args = parser.parse_args()
-    results = compare_folders(args.reference_dir, args.new_dir, args.rename, args.rtol)
+    results = compare_folders(args.reference_dir, args.new_dir, args.rename, args.rtol, dict(args.rename_variable))
     log_results(results)
     sys.exit(1 if any(result.differences for result in results) else 0)
 

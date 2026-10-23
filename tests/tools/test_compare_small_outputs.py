@@ -59,7 +59,7 @@ class TestCompareFolders:
         self._write_outputs(tmp_path / "new", 4.7, "2026-10-23")
 
         # Act
-        results = compare_folders(tmp_path / "reference", tmp_path / "new", [], rtol=0.0)
+        results = compare_folders(tmp_path / "reference", tmp_path / "new", [], rtol=0.0, variable_renames={})
 
         # Assert
         assert [result.differences for result in results] == [[], []]
@@ -71,9 +71,23 @@ class TestCompareFolders:
         (tmp_path / "new" / f"summary_2026-10-23.csv").unlink()
 
         # Act
-        results = compare_folders(tmp_path / "reference", tmp_path / "new", [], rtol=0.0)
+        results = compare_folders(tmp_path / "reference", tmp_path / "new", [], rtol=0.0, variable_renames={})
 
         # Assert
         differences = {result.relative_path: result.differences for result in results}
         assert differences["nc/node.nc"] == ["P: 1 of 1 values differ (max abs difference 4.7)"]
         assert differences["summary_<date>.csv"] == ["missing in the new run"]
+
+    def test_renamed_variable_is_matched(self, tmp_path):
+        # Arrange: the reference calls the variable P, the new run capacity
+        (tmp_path / "reference").mkdir()
+        (tmp_path / "new").mkdir()
+        xr.Dataset({"P": ("node", [4.7])}).to_netcdf(tmp_path / "reference" / "node.nc")
+        xr.Dataset({"capacity": ("node", [4.7])}).to_netcdf(tmp_path / "new" / "node.nc")
+
+        # Act
+        results = compare_folders(tmp_path / "reference", tmp_path / "new", [], rtol=0.0,
+                                  variable_renames={"P": "capacity"})
+
+        # Assert
+        assert results[0].differences == []
