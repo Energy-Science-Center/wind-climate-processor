@@ -14,7 +14,7 @@ Key differences from s2z_BIO2NexusE:
 - Year handling: year_map (defined in wind_node_nc.toml) maps Nexus-E scenario years → available source years.
 - No CF-profile matching step: actual climate time series are used directly.
 
-Year mapping (source_year → nexus_year) — configured in wind_node_nc.toml [year_map]:
+Year mapping (climate_year → nexus_year) — configured in wind_node_nc.toml [year_map]:
     rcp26: {2030: 2030,  2039: 2040,  2050: 2050}
     rcp85: {2030: 2030,  2042: 2040,  2048: 2050}
 
@@ -24,12 +24,12 @@ Data flow (per RCP, per placement GeoJSON):
 3. Build KDTree from flattened CF grid lat/lon.
 4. For each turbine: find nearest CF grid cell → store cell index + mean CF.
 5. Assign CF bin (cat1–cat5) based on annual mean CF.
-6. For each year pair (source_year, nexus_year) in year_map[rcp]:
+6. For each year pair (climate_year, nexus_year) in year_map[rcp]:
    a. Select year slice, strip leap day if present → 8760h profiles.
    b. Extract profiles for all unique cells at once, distribute to turbines.
    c. Group by (node_id, cf_bin), compute mean profile per group.
-7. After all years: save combined NetCDF node_dict_{placement_name}_{rcp}.nc
-   (dims: node, year, time, bin) and Nexus-E CSV wind_nexus_{placement_name}_{rcp}.csv.
+7. After all years: save combined NetCDF node_dict_{mask_name}_{rcp}.nc
+   (dims: node, year, time, bin) and Nexus-E CSV wind_nexus_{mask_name}_{rcp}.csv.
 8. Optionally create an Excel summary across all output NC files.
 
 Configuration: modules_playlist/wind_node_nc.toml
@@ -128,8 +128,8 @@ class NodeDictClimate:
 
     def process(self) -> None:
         """Run the complete pipeline for all configured RCP scenarios."""
-        rcp_scenarios = self.config.processing.rcps
-        for rcp in rcp_scenarios:
+        rcps = self.config.processing.rcps
+        for rcp in rcps:
             logging.info("=" * 70)
             logging.info(f"Combined placement — {rcp} profiles")
             logging.info("=" * 70)
@@ -191,37 +191,37 @@ class NodeDictClimate:
             logging.info(f"year_source_override [{rcp}]: {self.config.year_source_override[rcp]}")
 
         available_years = set(da["time"].dt.year.values)
-        skipped = {ny: zy for ny, zy in year_map.items() if zy not in available_years}
+        skipped = {nexus_year: climate_year for nexus_year, climate_year in year_map.items() if climate_year not in available_years}
         if skipped:
             logging.warning(
                 f"Skipping nexus years {list(skipped.keys())} — "
                 f"source years {list(skipped.values())} not found in dataset"
             )
-        year_map = {ny: zy for ny, zy in year_map.items() if zy in available_years}
+        year_map = {nexus_year: climate_year for nexus_year, climate_year in year_map.items() if climate_year in available_years}
         logging.info(f"Years to process: {year_map}")
 
         # Pre-load source years into RAM
-        year_np_cache: Dict[int, np.ndarray] = {}
-        for source_year in sorted(set(year_map.values())):
-            da_year = da.sel(time=slice(f"{source_year}-01-01", f"{source_year}-12-31"))
+        cf_by_climate_year: Dict[int, np.ndarray] = {}
+        for climate_year in sorted(set(year_map.values())):
+            da_year = da.sel(time=slice(f"{climate_year}-01-01", f"{climate_year}-12-31"))
             if da_year.time.size == 0:
-                raise ValueError(f"Year {source_year} not found in dataset")
+                raise ValueError(f"Year {climate_year} not found in dataset")
             n_elements = da_year.time.size * len(da_year["lat"]) * len(da_year["lon"])
             slice_gb = n_elements * np.dtype("float32").itemsize / 1e9
             if self.available_ram_gb > 0 and slice_gb <= self.available_ram_gb:
-                logging.info(f"Pre-loading year {source_year} into RAM ({slice_gb:.1f} GB) ...")
-                year_np = da_year.values
+                logging.info(f"Pre-loading year {climate_year} into RAM ({slice_gb:.1f} GB) ...")
+                climate_year_cf = da_year.values
             else:
-                logging.info(f"Pre-loading year {source_year} via dask ({slice_gb:.1f} GB) ...")
-                year_np = da_year.compute().values
-            if year_np.shape[0] == HOURS_PER_LEAP_YEAR:
+                logging.info(f"Pre-loading year {climate_year} via dask ({slice_gb:.1f} GB) ...")
+                climate_year_cf = da_year.compute().values
+            if climate_year_cf.shape[0] == HOURS_PER_LEAP_YEAR:
                 time_idx = pd.DatetimeIndex(da_year.time.values)
                 not_feb29 = ~((time_idx.month == 2) & (time_idx.day == 29))
-                year_np = year_np[not_feb29]
-            if year_np.shape[0] != HOURS_PER_YEAR:
-                raise ValueError(f"Unexpected profile length {year_np.shape[0]} for year {source_year}")
-            year_np_cache[source_year] = year_np
-            logging.info(f"Year {source_year} loaded.")
+                climate_year_cf = climate_year_cf[not_feb29]
+            if climate_year_cf.shape[0] != HOURS_PER_YEAR:
+                raise ValueError(f"Unexpected profile length {climate_year_cf.shape[0]} for year {climate_year}")
+            cf_by_climate_year[climate_year] = climate_year_cf
+            logging.info(f"Year {climate_year} loaded.")
 
         for geojson_file in geojson_files:
             mask_name = geojson_file.stem.replace(TURBINE_PLACEMENT_PREFIX, "")
@@ -236,10 +236,10 @@ class NodeDictClimate:
             cf_bins = self._assign_cf_bins(mean_cf)
 
             year_results: Dict[int, Dict] = {}
-            for nexus_year, source_year in year_map.items():
-                logging.info(f"  source year {source_year} → Nexus-E year {nexus_year}")
+            for nexus_year, climate_year in year_map.items():
+                logging.info(f"  climate year {climate_year} → Nexus-E year {nexus_year}")
                 turbine_records = self._extract_year_profiles(
-                    year_np_cache[source_year], source_year, cell_indices
+                    cf_by_climate_year[climate_year], climate_year, cell_indices
                 )
                 node_cf_bin_dict = self._aggregate_by_node_cf_bin(turbine_records, cf_bins)
                 year_results[nexus_year] = node_cf_bin_dict
@@ -381,14 +381,14 @@ class NodeDictClimate:
 
     def _extract_year_profiles(
         self,
-        year_np: np.ndarray,
-        source_year: int,
+        climate_year_cf: np.ndarray,
+        climate_year: int,
         cell_indices: np.ndarray,
     ) -> List[Dict]:
         """
         Extract 8760-hour CF profiles for each turbine from a pre-loaded year array.
 
-        year_np: shape (8760, lat, lon), already loaded into RAM by _process_rcp.
+        climate_year_cf: shape (8760, lat, lon), already loaded into RAM by _process_rcp.
 
         Deduplicates by cell so each unique cell's time series is indexed only
         once, then distributed to all turbines sharing that cell.
@@ -397,14 +397,14 @@ class NodeDictClimate:
             List of dicts with keys: turbine_id, profile
         """
         # Deduplicate cells — convert flat KDTree indices to (row, col)
-        n_lons = year_np.shape[2]
+        n_lons = climate_year_cf.shape[2]
         unique_cells, inverse = np.unique(cell_indices, return_inverse=True)
         unique_rows = unique_cells // n_lons
         unique_cols = unique_cells %  n_lons
         n_unique = len(unique_cells)
 
         # Numpy fancy indexing: (n_unique, 8760)
-        profiles_matrix = year_np[:, unique_rows, unique_cols].T
+        profiles_matrix = climate_year_cf[:, unique_rows, unique_cols].T
 
         # Build per-turbine records
         records = []
@@ -426,13 +426,13 @@ class NodeDictClimate:
         nan_cells = int(np.all(np.isnan(profiles_matrix), axis=1).sum())
         if nan_cells:
             logging.warning(
-                f"  year {source_year}: {nan_cells}/{n_unique} unique zarr cells are "
-                f"ALL-NaN — zarr source data missing for those cells in this year"
+                f"  year {climate_year}: {nan_cells}/{n_unique} unique CF cells are "
+                f"ALL-NaN — CF data missing for those cells in this year"
             )
         if nan_turbines:
             node_ids = sorted(set(t["node_id"] for t in nan_turbines if t["node_id"] is not None))
             logging.warning(
-                f"  year {source_year}: {len(nan_turbines)} turbine(s) have ALL-NaN profiles "
+                f"  year {climate_year}: {len(nan_turbines)} turbine(s) have ALL-NaN profiles "
                 f"(will produce NaN output). Affected nodes: {node_ids}"
             )
             for t in nan_turbines:
@@ -441,7 +441,7 @@ class NodeDictClimate:
                     f"cell_flat_idx={t['cell_idx']}"
                 )
 
-        logging.info(f"Extracted {len(records)} turbine profiles for zarr year {source_year}")
+        logging.info(f"Extracted {len(records)} turbine profiles for climate year {climate_year}")
         return records
 
     # =========================================================================
@@ -571,7 +571,7 @@ class NodeDictClimate:
                 "Aggregated wind energy profiles and metrics per node, "
                 "Nexus-E scenario year, and CF bin"
             ),
-            "placement_name":      base_name,
+            "mask_name":      base_name,
             "created":             pd.Timestamp.now().isoformat(),
             "source":              "wind_node_nc_climate",
             "turbine_capacity_MW": self.turbine_capacity_mw,

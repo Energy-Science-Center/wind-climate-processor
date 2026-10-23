@@ -101,19 +101,19 @@ class WindTurbinePlacement:
 
     def process(self) -> None:
         """Run the complete pipeline for all configured RCP scenarios."""
-        rcp_scenarios = self.config.processing.rcps
+        rcps = self.config.processing.rcps
 
         self._load_municipalities()
         self._validate_mask_configuration()
         self._load_windtopo_data_mask()
 
-        self._process_combined_placement(rcp_scenarios)
+        self._process_combined_placement(rcps)
 
         logging.info("=" * 70)
         logging.info("All RCP scenarios complete!")
         logging.info("=" * 70)
 
-    def _process_combined_placement(self, rcp_scenarios: List[str]) -> None:
+    def _process_combined_placement(self, rcps: List[str]) -> None:
         """
         Average the resampled CF TIFs across all RCP scenarios, run turbine
         placement on the result, and save outputs under the 'combined' label.
@@ -124,7 +124,7 @@ class WindTurbinePlacement:
         if not combined_tif.exists():
             logging.info("Building combined (averaged) CF TIF ...")
             arrays = []
-            for rcp in rcp_scenarios:
+            for rcp in rcps:
                 # Guarantee each per-RCP resampled TIF exists
                 raw = self._get_or_prepare_climate_cf_tif(rcp)
                 resampled = self._get_or_prepare_resampled_cf_tif(rcp, raw)
