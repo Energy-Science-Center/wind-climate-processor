@@ -15,43 +15,41 @@ source_placement_masks_dir     = "H:/repos/nexus-e-framework/nexus_e/core_module
 target_dir                     = "data/small/inputs"
 
 [run]
-windtopo_nc            = true
-downscale_wind         = true
-validate_downscaling   = true
-compute_wind_power     = true
-wind_turbine_placement = true
-wind_node_nc           = true
-export_nexuse_files    = true
+observations           = true
+downscaling            = true
+downscaling_validation = true
+capacity_factors       = true
+turbine_placement      = true
+node_aggregation       = true
+nexuse_export          = true
 
 [processing]
-scenarios    = ["rcp26", "rcp85"]
-target_years = [2030]
-ref_year     = 2016
+rcps         = ["rcp26", "rcp85"]
 turbine_type = "E-92/2350"
 strgrid      = "strgrid2040"
+turbine_capacity_mw      = 2.35   # rated power of one turbine of turbine_type (MW)
+placement_cf_threshold   = 0.12   # Stage 3: minimum mean CF of a turbine site
+placement_min_distance_m = 500    # Stage 3: minimum distance between two turbines (m)
 
 single_mask     = false
 
 windtopo_full_year = true
 
-downscaling_method = "pooled_percentile_qdm"
-n_quantiles        = 100
-simh_years         = [2016, 2035]
+reference_years    = [2016, 2035]
 n_percentiles      = 99
 
 [paths]
 # --- external, read-only (machine-specific) ---
 strgrid_dir           = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/strgrid"
-gensTemplate          = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/nexuse_templates/gensTemplate.csv"
+gens_template         = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/nexuse_templates/gensTemplate.csv"
 municipalities_shp    = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/municipality_shp/municipality_shp.shp"
 # --- cropped inputs ---
 placement_masks_dir     = "data/small/inputs/placement_masks"
 climate_3h_11km_dir     = "data/small/inputs/wind_speed_3h_11km"
 wind_historical_tif_dir = "data/small/inputs/historical_1h_265m_tif"
-wind_topo_mask          = "data/small/inputs/historical_1h_265m_tif/CH_OREES_mask_2016_1h_quarterPx_2016010100_2016010105_vel_resX5_wt_100.tif"
+windtopo_mask           = "data/small/inputs/historical_1h_265m_tif/CH_OREES_mask_2016_1h_quarterPx_2016010100_2016010105_vel_resX5_wt_100.tif"
 # --- outputs of the small run (all under data/small/output) ---
 wind_historical_nc_dir           = "data/small/output/historical_1h_265m"
-wind_speed_1h_11km_dir           = "data/small/output/wind_speed_1h_11km"
 downscaling_validation_dir       = "data/small/output/downscaling_validation"
 wind_downscaled_dir              = "data/small/output/downscaled_data"
 wind_capacity_factor_dir         = "data/small/output/capacity_factor_1h_250m"

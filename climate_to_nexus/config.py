@@ -1,0 +1,196 @@
+"""Pipeline settings: read once from the playlist TOML, checked, and passed to every stage.
+
+Every setting is required unless its field has a default here. Unknown keys raise, so a misspelt or
+renamed key fails at the start instead of being ignored.
+"""
+
+import tomllib
+from dataclasses import dataclass, fields
+from pathlib import Path
+from typing import Any
+
+# Sections other tools read from the same playlist; the pipeline ignores them.
+OTHER_TOOL_SECTIONS = {"small_dataset", "test_region"}
+
+
+@dataclass(frozen=True)
+class RunFlags:
+    """Which stages run (one flag per module of the climate_to_nexus package)."""
+
+    observations: bool
+    downscaling: bool
+    downscaling_validation: bool
+    capacity_factors: bool
+    turbine_placement: bool
+    node_aggregation: bool
+    nexuse_export: bool
+
+
+@dataclass(frozen=True)
+class ProcessingSettings:
+    """Model choices shared by the stages."""
+
+    rcps: list[str]
+    reference_years: list[int]  # first and last climate model year of the pooled QDM reference
+    n_percentiles: int  # percentile levels of the pooled QDM between 1 % and 99 %
+    turbine_type: str  # windpowerlib name of the power curve, e.g. "E-92/2350"
+    turbine_capacity_mw: float  # rated power of one turbine (MW)
+    strgrid: str  # grid version of the Nexus-E nodes, e.g. "strgrid2040"
+    single_mask: bool  # true: only the first placement mask (alphabetical)
+    placement_cf_threshold: float  # minimum mean capacity factor of a turbine site (0-1)
+    placement_min_distance_m: float  # minimum distance between two turbines (m)
+    windtopo_full_year: bool  # false: Stage 0 reads only the first WindTopo TIF (6 hours)
+    placement_masks: tuple[str, ...] = ()  # mask names to use; empty: every mask in placement_masks_dir
+
+
+@dataclass(frozen=True)
+class PathSettings:
+    """Input and output locations; relative paths are relative to the repository root."""
+
+    strgrid_dir: Path
+    placement_masks_dir: Path
+    gens_template: Path
+    municipalities_shp: Path
+    climate_3h_11km_dir: Path
+    wind_historical_tif_dir: Path
+    windtopo_mask: Path
+    wind_historical_nc_dir: Path
+    downscaling_validation_dir: Path
+    wind_downscaled_dir: Path
+    wind_capacity_factor_dir: Path
+    climate_cf_mean_tif_dir: Path
+    turbine_placement_validation_dir: Path
+    node_nc_validation_dir: Path
+    turbine_placement_geojson_dir: Path
+    node_nc_dir: Path
+    nexuse_csv_dir: Path
+    wind_atlas_cf_tif: Path | None = None  # optional: placement on the Swiss Wind Atlas CF instead of the climate CF
+
+
+@dataclass(frozen=True)
+class PerformanceSettings:
+    """Parallelism and memory settings; they do not change results."""
+
+    dask_num_workers: int
+    dask_threads_per_worker: int
+    dask_threads: int
+    available_ram_gb: float
+
+
+@dataclass(frozen=True)
+class CostSettings:
+    """Cost data of the Nexus-E generators."""
+
+    data_dir: Path
+    cost_scenario: str  # Low | Reference | High
+
+
+@dataclass(frozen=True)
+class PipelineConfig:
+    """All settings of one pipeline run."""
+
+    run: RunFlags
+    processing: ProcessingSettings
+    paths: PathSettings
+    performance: PerformanceSettings
+    costs: CostSettings
+    year_map: dict[str, dict[int, int]]  # rcp -> {nexus_year: climate_year}
+    year_source_override: dict[str, dict[int, int]]  # rcp -> {nexus_year: climate_year}, replaces year_map entries
+
+    @property
+    def strgrid_year(self) -> str:
+        return self.processing.strgrid.removeprefix("strgrid")
+
+    @property
+    def strgrid_folder(self) -> Path:
+        # The folders on disk are spelt "strgird"; see REFACTOR_PLAN.md D6.
+        return self.paths.strgrid_dir / f"strgird{self.strgrid_year}"
+
+    @property
+    def node_codes_file(self) -> Path:
+        return self.strgrid_folder / f"nodeCodes_strgrid{self.strgrid_year}.xlsx"
+
+    @property
+    def voronoi_shp_dir(self) -> Path:
+        return self.strgrid_folder / f"strgird{self.strgrid_year}_shp"
+
+    @property
+    def node_nc_output_dir(self) -> Path:
+        """Stage 4 NetCDFs; one subfolder per strgrid so runs on different grids never overwrite each other."""
+        return self.paths.node_nc_dir / self.processing.strgrid
+
+    @property
+    def node_nc_validation_output_dir(self) -> Path:
+        return self.paths.node_nc_validation_dir / self.processing.strgrid
+
+    @property
+    def nexuse_csv_output_dir(self) -> Path:
+        return self.paths.nexuse_csv_dir / self.processing.strgrid
+
+    def get_year_map(self, rcp: str) -> dict[int, int]:
+        """Return {nexus_year: climate_year} of one RCP; year_source_override replaces entries of year_map."""
+        override = self.year_source_override.get(rcp, {})
+        return {nexus_year: override.get(nexus_year, climate_year) for nexus_year, climate_year in self.year_map[rcp].items()}
+
+
+def _get_section(section_name: str, values: dict[str, Any], settings_class: type) -> Any:
+    """Build one settings dataclass; raise on unknown or missing keys."""
+    known = {field.name for field in fields(settings_class)}
+    unknown = sorted(set(values) - known)
+    if unknown:
+        raise ValueError(f"Unknown key(s) in [{section_name}]: {unknown}. Allowed: {sorted(known)}")
+    try:
+        return settings_class(**values)
+    except TypeError as error:
+        raise ValueError(f"[{section_name}] is incomplete: {error}") from None
+
+
+def _get_year_tables(values: dict[str, dict[str, int]]) -> dict[str, dict[int, int]]:
+    return {rcp: {int(nexus_year): int(climate_year) for nexus_year, climate_year in years.items()}
+            for rcp, years in values.items()}
+
+
+def get_config(values: dict[str, Any]) -> PipelineConfig:
+    """Return the checked PipelineConfig of a parsed playlist TOML."""
+    allowed_sections = {"run", "processing", "paths", "performance", "costs", "year_map",
+                        "year_source_override"} | OTHER_TOOL_SECTIONS
+    unknown_sections = sorted(set(values) - allowed_sections)
+    if unknown_sections:
+        raise ValueError(f"Unknown section(s): {unknown_sections}. Allowed: {sorted(allowed_sections)}")
+
+    paths = {key: (Path(value) if value is not None else None) for key, value in values.get("paths", {}).items()}
+    processing = dict(values.get("processing", {}))
+    if "placement_masks" in processing:
+        processing["placement_masks"] = tuple(processing["placement_masks"])
+    costs = dict(values.get("costs", {}))
+    if "data_dir" in costs:
+        costs["data_dir"] = Path(costs["data_dir"])
+    config = PipelineConfig(
+        run=_get_section("run", values.get("run", {}), RunFlags),
+        processing=_get_section("processing", processing, ProcessingSettings),
+        paths=_get_section("paths", paths, PathSettings),
+        performance=_get_section("performance", values.get("performance", {}), PerformanceSettings),
+        costs=_get_section("costs", costs, CostSettings),
+        year_map=_get_year_tables(values.get("year_map", {})),
+        year_source_override=_get_year_tables(values.get("year_source_override", {})),
+    )
+    check_config(config)
+    return config
+
+
+def check_config(config: PipelineConfig) -> None:
+    """Raise if settings that depend on each other do not fit together."""
+    missing_year_maps = [rcp for rcp in config.processing.rcps if rcp not in config.year_map]
+    if missing_year_maps:
+        raise ValueError(f"[year_map] has no table for: {missing_year_maps}")
+    if len(config.processing.reference_years) != 2 or \
+            config.processing.reference_years[0] > config.processing.reference_years[1]:
+        raise ValueError(f"reference_years must be [first, last], got {config.processing.reference_years}")
+    if not config.processing.strgrid.startswith("strgrid"):
+        raise ValueError(f"strgrid must look like 'strgrid2040', got '{config.processing.strgrid}'")
+
+
+def read_config(path: Path) -> PipelineConfig:
+    """Read and check a playlist TOML."""
+    with open(path, "rb") as toml_file:
+        return get_config(tomllib.load(toml_file))

@@ -176,7 +176,7 @@ def coarse_wind_annual_maps(paths: dict, year_map: dict, scenarios: list):
     import rioxarray as rxr
 
     wind_dir  = paths["climate_3h_11km_dir"]
-    mask_path = paths["wind_topo_mask"]
+    mask_path = paths["windtopo_mask"]
 
     mask = rxr.open_rasterio(mask_path).squeeze(drop=True)
     if mask.rio.crs is None:

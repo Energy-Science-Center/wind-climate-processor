@@ -54,6 +54,7 @@ CONFIG_PATH = Path(__file__).parent.parent / "modules_playlist" / "run_pipeline.
 CLIMATE_FILE = "wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_{rcp}.nc"
 
 VARIANTS = ["old_cmethods_2016", "pct_2016", "pct_pooled"]
+OLD_PIPELINE_N_QUANTILES = 100  # n_quantiles of the cmethods QDM in the old pipeline setup
 LABELS = {
     "windtopo_2016":     "WindTopo 2016 (obs)",
     "raw_11km":          "Raw model 11 km",
@@ -425,10 +426,10 @@ def main(config_path=CONFIG_PATH):
     proc, paths = config["processing"], config["paths"]
     region = config["test_region"]
     year_map = config["year_map"]
-    scenarios = proc["scenarios"]
-    ref_year = proc.get("ref_year", 2016)
-    simh_years = proc.get("simh_years", [2016, 2035])
-    n_quantiles = proc.get("n_quantiles", 100)
+    scenarios = proc["rcps"]
+    simh_years = proc["reference_years"]
+    ref_year = simh_years[0]  # the single-year variants use the first reference year
+    n_quantiles = OLD_PIPELINE_N_QUANTILES
     n_percentiles = proc.get("n_percentiles", 99)
     turbine_type = proc.get("turbine_type", "E-92/2350")
     climate_dir = paths["climate_3h_11km_dir"]
