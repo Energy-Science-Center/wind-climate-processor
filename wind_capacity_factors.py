@@ -13,11 +13,15 @@ from wind_turbine_utils import (
     compute_wind_power,
 )
 BC_SUBDAILY_CHUNKS = {"time": 2920, "lat": 128, "lon": 128}
-NC_ENCODING_DEFAULTS = {
-    "zlib": True,
-    "complevel": 3,
-    "chunksizes": tuple(BC_SUBDAILY_CHUNKS.values()),
-}
+
+
+def get_nc_encoding(sizes: dict[str, int]) -> dict:
+    """Return the NetCDF encoding of a (time, lat, lon) variable; chunks never exceed the dimension sizes."""
+    return {
+        "zlib": True,
+        "complevel": 3,
+        "chunksizes": tuple(min(BC_SUBDAILY_CHUNKS[dim], sizes[dim]) for dim in ("time", "lat", "lon")),
+    }
 
 
 def _deep_merge(base: dict, overrides: dict) -> dict:
@@ -60,7 +64,6 @@ def main(overrides: dict = None):
 
     turbine_type = config.get("processing", {}).get("turbine_type", "E-92/2350")
     var_name = turbine_type.replace("/", "_")
-    nc_encoding = {var_name: NC_ENCODING_DEFAULTS}
     wind_capacity_factor_dir.mkdir(parents=True, exist_ok=True)
 
     # year_map flows in from run_pipeline.toml overrides: {rcp: {nexus_year_str: actual_year}}
@@ -147,7 +150,7 @@ def main(overrides: dict = None):
                 )
 
                 da_power_full.to_dataset(name=var_name).to_netcdf(
-                    per_year_path, encoding=nc_encoding)
+                    per_year_path, encoding={var_name: get_nc_encoding(dict(da_power_full.sizes))})
             print(f"  Saved: {per_year_path}")
             ds_wind.close()
 
@@ -171,7 +174,7 @@ def main(overrides: dict = None):
             ds_merged = xr.open_mfdataset(
                 all_per_year, combine="by_coords").chunk(BC_SUBDAILY_CHUNKS)
             with ProgressBar(dt=60):
-                ds_merged.to_netcdf(merged_path, encoding=nc_encoding)
+                ds_merged.to_netcdf(merged_path, encoding={var_name: get_nc_encoding(dict(ds_merged[var_name].sizes))})
             ds_merged.close()
             print(f"  Saved merged: {merged_path}")
         else:
