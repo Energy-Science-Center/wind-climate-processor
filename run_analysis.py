@@ -25,6 +25,7 @@ from climate_to_nexus.config import PipelineConfig, read_config
 from climate_to_nexus.constants import (
     CAPACITY_FACTOR_VARIABLE,
     CF_MEAN_MASK_GRID_TIF_FILE_NAME,
+    COMBINED_PLACEMENT_NAME,
     CLIMATE_3H_FILE_NAME,
     CLIMATE_WIND_VARIABLE,
     DOWNSCALED_FILE_NAME,
@@ -378,13 +379,12 @@ def downscaling_bias_check(config: PipelineConfig):
     wind_dir  = config.paths.climate_3h_11km_dir
     hist_nc   = config.paths.wind_historical_nc_dir / WINDTOPO_NC_FILE_NAME
     ds_dir    = config.paths.wind_downscaled_dir
-    geojson_dir = config.paths.turbine_placement_geojson_dir
+    geojson_dir = config.paths.turbine_placement_geojson_dir / COMBINED_PLACEMENT_NAME
     validation_dir = config.paths.downscaling_validation_dir
 
     geojson_candidates = sorted(Path(geojson_dir).glob("*.geojson"))
     if not geojson_candidates:
-        log.error("[bias_check] No GeoJSON found in turbine_placement_geojson_dir — skipping.")
-        return
+        raise FileNotFoundError(f"[bias_check] No placement GeoJSON found in {geojson_dir}")
     geojson = geojson_candidates[0]
     log.info(f"[bias_check] Using GeoJSON: {geojson.name}")
 
@@ -1079,13 +1079,12 @@ def turbine_annual_cf(config: PipelineConfig):
     scenarios = config.processing.rcps
     import geopandas as gpd
 
-    geo_dir  = config.paths.turbine_placement_geojson_dir
+    geo_dir  = config.paths.turbine_placement_geojson_dir / COMBINED_PLACEMENT_NAME
     node_id_col = f"node_{config.processing.strgrid}"
 
     geojson_candidates = sorted(Path(geo_dir).glob("*.geojson"))
     if not geojson_candidates:
-        log.error("[turbine_cf] No GeoJSON found — skipping.")
-        return
+        raise FileNotFoundError(f"[turbine_cf] No placement GeoJSON found in {geo_dir}")
 
     od = out_dir(config, "turbine_annual_cf")
 
@@ -1188,7 +1187,7 @@ def turbine_annual_wind(config: PipelineConfig):
     import matplotlib.pyplot as plt
 
     wind_dir  = config.paths.climate_3h_11km_dir
-    geo_dir   = config.paths.turbine_placement_geojson_dir
+    geo_dir   = config.paths.turbine_placement_geojson_dir / COMBINED_PLACEMENT_NAME
     hist_nc   = config.paths.wind_historical_nc_dir / WINDTOPO_NC_FILE_NAME
     node_id_col = f"node_{config.processing.strgrid}"
 
@@ -1198,8 +1197,7 @@ def turbine_annual_wind(config: PipelineConfig):
 
     geojson_candidates = sorted(Path(geo_dir).glob("*.geojson"))
     if not geojson_candidates:
-        log.error("[turbine_wind] No GeoJSON found — skipping.")
-        return
+        raise FileNotFoundError(f"[turbine_wind] No placement GeoJSON found in {geo_dir}")
 
     capacity_factor_of_wind = get_capacity_factor_of_wind(config)
     od = out_dir(config, "turbine_annual_wind")
