@@ -20,19 +20,19 @@ def processor() -> NodeDictClimate:
 
 
 class TestAssignCfBins:
-    def test_bins_follow_the_edges_with_the_lower_edge_included(self, processor):
-        # Arrange
-        mean_cf = np.array([0.0, 0.1, 0.15, 0.2499, 0.3, 0.99])
+    def test_a_value_on_an_edge_belongs_to_the_lower_bin(self, processor):
+        # Arrange: rule of nexus-e wind_constants.get_cf_category
+        mean_cf = np.array([0.0, 0.1, 0.15, 0.1501, 0.2499, 0.3, 0.3001, 1.0])
 
         # Act
         bins = processor._assign_cf_bins(mean_cf)
 
         # Assert
-        assert list(bins) == ["cat5", "cat5", "cat4", "cat3", "cat1", "cat1"]
+        assert list(bins) == ["cat5", "cat5", "cat5", "cat4", "cat3", "cat2", "cat1", "cat1"]
 
-    @pytest.mark.parametrize("mean_cf", [np.nan, 1.0])
-    def test_missing_or_full_capacity_factor_gets_no_bin(self, processor, mean_cf):
-        # Arrange: 1.0 is the upper edge, which is excluded with the lower-edge-included rule
+    @pytest.mark.parametrize("mean_cf", [np.nan, 1.01, -0.01])
+    def test_missing_or_out_of_range_capacity_factor_gets_no_bin(self, processor, mean_cf):
+        # Arrange
         values = np.array([mean_cf])
 
         # Act

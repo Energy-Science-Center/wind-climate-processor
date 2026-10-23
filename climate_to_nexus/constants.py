@@ -4,13 +4,19 @@ Names follow nexus-e-framework/nexus_e/core_modules/wind_processing/wind_constan
 concept is the same.
 """
 
+from collections.abc import Sequence
+
+import numpy as np
+import pandas as pd
+
 HOURS_PER_YEAR = 8760
 HOURS_PER_LEAP_YEAR = 8784
 
 # Capacity-factor bins of the Nexus-E generators; the labels are read by the nexus-e uploader.
+# A CF on an edge belongs to the lower bin (0.2 is in (0.15, 0.2]); 0 belongs to the first bin.
 CF_BIN_EDGES = (0, 0.15, 0.2, 0.25, 0.3, 1)
 CF_BIN_LABELS = ("cat5", "cat4", "cat3", "cat2", "cat1")
-CF_BIN_DISPLAY_LABELS = ("cf < 0.15", "0.15-0.2", "0.2-0.25", "0.25-0.3", "≥ 0.3")
+CF_BIN_DISPLAY_LABELS = ("cf <= 0.15", "0.15-0.2", "0.2-0.25", "0.25-0.3", "cf > 0.3")
 
 # Generator and profile name in gens.csv / profiles.csv; Cd1 marks a candidate unit for the uploader.
 GENERATOR_NAME = "CH_RES_Wind_Cd1_cat{cf_bin_number}_{node_id}"
@@ -41,3 +47,9 @@ TURBINE_PLACEMENT_FILE_NAME = TURBINE_PLACEMENT_PREFIX + "{mask_name}.geojson"
 NODE_NC_PREFIX = "node_profiles_"
 NODE_NC_FILE_NAME = NODE_NC_PREFIX + "{mask_name}_{rcp}.nc"
 NODE_CSV_FILE_NAME = NODE_NC_PREFIX + "{mask_name}_{rcp}.csv"
+
+
+def get_cf_bin(cf_values: Sequence[float] | np.ndarray | pd.Series, labels: Sequence[str]) -> pd.Categorical:
+    """Return the CF bin label of each capacity factor (CF_BIN_LABELS or CF_BIN_DISPLAY_LABELS); NaN outside [0, 1]."""
+    return pd.cut(np.asarray(cf_values, dtype=float), bins=list(CF_BIN_EDGES), labels=list(labels),
+                  right=True, include_lowest=True)

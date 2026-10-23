@@ -62,6 +62,7 @@ from climate_to_nexus.constants import (
     NODE_NC_FILE_NAME,
     NODE_NC_PREFIX,
     TURBINE_PLACEMENT_PREFIX,
+    get_cf_bin,
 )
 from climate_to_nexus.switzerland_extent import check_same_grid, crop_to_bounds, read_windtopo_bounds
 
@@ -348,13 +349,7 @@ class NodeDictClimate:
 
     def _assign_cf_bins(self, mean_cf: np.ndarray) -> pd.Categorical:
         """Assign CF bin label to each turbine based on its annual mean CF."""
-        return pd.cut(
-            mean_cf,
-            bins=self.cf_bin_edges,
-            labels=self.cf_bin_labels,
-            right=False,
-            include_lowest=True,
-        )
+        return get_cf_bin(mean_cf, self.cf_bin_labels)
 
     # =========================================================================
     # Profile extraction

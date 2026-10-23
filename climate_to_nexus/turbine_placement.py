@@ -60,6 +60,7 @@ from climate_to_nexus.constants import (
     COMBINED_PLACEMENT_NAME,
     HOURS_PER_YEAR,
     TURBINE_PLACEMENT_FILE_NAME,
+    get_cf_bin,
 )
 from climate_to_nexus.switzerland_extent import crop_to_bounds, read_windtopo_bounds
 
@@ -568,12 +569,7 @@ class WindTurbinePlacement:
         df = pd.concat(self.all_summaries, ignore_index=True)
 
         # CF range column on the municipality-level cf_mean
-        df["cf_range"] = pd.cut(
-            df["cf_mean"],
-            bins=self.cf_bin_edges,
-            labels=self.cf_bin_display_labels,
-            right=True,
-        )
+        df["cf_range"] = get_cf_bin(df["cf_mean"], self.cf_bin_display_labels)
 
         # Grouped summary: one row per (mask, cf_range)
         df_grouped = (
