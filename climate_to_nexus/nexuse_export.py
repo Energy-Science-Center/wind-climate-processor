@@ -8,7 +8,7 @@ Exports node-level NetCDF files to Nexus-E profiles.csv and gens.csv.
 
 Follows the same structure as wind_node_nc_to_nexuse.py in s2z_BIO2NexusE.
 
-For each node_dict_*.nc file in nc_folder:
+For each node_profiles_*.nc file of the configured strgrid:
 - Years are read from the year coordinate (one file holds all Nexus-E years).
 - hourly_profile (dims: node × year × time × bin) is scaled by installed capacity P
   to produce 8760-hour MWh profiles.
@@ -31,7 +31,8 @@ import xarray as xr
 
 from climate_to_nexus.column_map import apply_db_format_gens, apply_db_format_profiles
 from climate_to_nexus.config import PipelineConfig
-from climate_to_nexus.constants import COMBINED_PLACEMENT_NAME, GENERATOR_NAME, HOURS_PER_YEAR, NODE_NC_PREFIX
+from climate_to_nexus.constants import GENERATOR_NAME, HOURS_PER_YEAR, NODE_NC_PREFIX
+from climate_to_nexus.node_aggregation import get_node_nc_files
 
 
 logging.basicConfig(
@@ -200,7 +201,7 @@ def generate_new_profiles_from_nc(
     hourly_profile has the dims node × year × time × bin.
 
     Args:
-        ds:          node_dict NetCDF dataset
+        ds:          node profiles NetCDF (Stage 4)
         starting_id: first profile number to assign
         nexus_year:  Nexus-E year to select (also stored in the 'year' column)
 
@@ -425,21 +426,10 @@ def main(config: PipelineConfig) -> None:
     """Write profiles.csv and gens.csv for every node NetCDF of the configured strgrid."""
     # --- NC folder ---
     node_nc_dir = config.node_nc_output_dir
-    nc_files = sorted(node_nc_dir.glob(f"{NODE_NC_PREFIX}*.nc"))
+    nc_files = get_node_nc_files(config)
     if not nc_files:
-        raise ValueError(f"No {NODE_NC_PREFIX}*.nc files found in: {node_nc_dir}")
-    allowed_masks = config.processing.placement_masks
-    if allowed_masks:
-        nc_files = [
-            f for f in nc_files
-            if any(
-                f.stem.startswith(f"{NODE_NC_PREFIX}{COMBINED_PLACEMENT_NAME}_{m}_")
-                for m in allowed_masks
-            )
-        ]
-        logging.info(f"placement_masks filter: {len(nc_files)} NC file(s) selected")
-    else:
-        logging.info(f"Found {len(nc_files)} NC files")
+        raise ValueError(f"No {NODE_NC_PREFIX}*.nc files (of placement_masks) found in: {node_nc_dir}")
+    logging.info(f"Found {len(nc_files)} NC files")
 
     # --- Output directory ---
     output_dir = config.nexuse_csv_output_dir

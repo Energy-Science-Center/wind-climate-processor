@@ -28,8 +28,8 @@ Data flow (per RCP, per placement GeoJSON):
    a. Select year slice, strip leap day if present → 8760h profiles.
    b. Extract profiles for all unique cells at once, distribute to turbines.
    c. Group by (node_id, cf_bin), compute mean profile per group.
-7. After all years: save combined NetCDF node_dict_{mask_name}_{rcp}.nc
-   (dims: node, year, time, bin) and Nexus-E CSV wind_nexus_{mask_name}_{rcp}.csv.
+7. After all years: save NetCDF node_profiles_{mask_name}_{rcp}.nc
+   (dims: node, year, time, bin) and the same data as CSV node_profiles_{mask_name}_{rcp}.csv.
 8. Optionally create an Excel summary across all output NC files.
 
 Configuration: modules_playlist/wind_node_nc.toml
@@ -64,6 +64,21 @@ from climate_to_nexus.constants import (
     TURBINE_PLACEMENT_PREFIX,
 )
 from climate_to_nexus.switzerland_extent import check_same_grid, crop_to_bounds, read_windtopo_bounds
+
+
+# =============================================================================
+# Node NetCDF files
+# =============================================================================
+
+def get_node_nc_files(config: PipelineConfig) -> list[Path]:
+    """Return the node NetCDFs of the configured strgrid, only those of placement_masks if it is set."""
+    nc_files = sorted(config.node_nc_output_dir.glob(f"{NODE_NC_PREFIX}*.nc"))
+    if config.processing.placement_masks:
+        wanted = {NODE_NC_FILE_NAME.format(mask_name=mask_name, rcp=rcp)
+                  for mask_name in config.processing.placement_masks for rcp in config.processing.rcps}
+        nc_files = [nc_file for nc_file in nc_files if nc_file.name in wanted]
+        logging.info(f"placement_masks filter: {len(nc_files)} NC file(s) selected")
+    return nc_files
 
 
 # =============================================================================
@@ -146,7 +161,7 @@ class NodeDictClimate:
         Process the 'combined' placement GeoJSONs (turbines placed on the RCP-averaged
         CF TIF) using the capacity factor time series of one RCP.
 
-        Output base_name carries a 'combined' prefix: combined_{mask}_{rcp}
+        Outputs are named node_profiles_{mask}_{rcp}.
         """
         # CF dataset — same as normal per-RCP run
         da = self._load_cf_aligned(rcp)
@@ -242,10 +257,8 @@ class NodeDictClimate:
                 node_cf_bin_dict = self._aggregate_by_node_cf_bin(turbine_records, cf_bins)
                 year_results[nexus_year] = node_cf_bin_dict
 
-            # 'combined' prefix in base_name distinguishes from separate-placement NCs
-            base_name = f"{COMBINED_PLACEMENT_NAME}_{mask_name}_{rcp}"
-            self._save_node_dict_netcdf_multi_year(year_results, base_name)
-            self._save_nexus_csv(year_results, base_name)
+            self._write_node_profiles_netcdf(year_results, mask_name, rcp)
+            self._write_node_profiles_csv(year_results, mask_name, rcp)
 
             logging.info(f"Completed combined placement: {mask_name} / {rcp}")
 
@@ -485,8 +498,8 @@ class NodeDictClimate:
     # NetCDF output
     # =========================================================================
 
-    def _save_node_dict_netcdf_multi_year(
-        self, year_results: Dict[int, Dict], base_name: str
+    def _write_node_profiles_netcdf(
+        self, year_results: Dict[int, Dict], mask_name: str, rcp: str
     ) -> None:
         """
         Save node/CF-bin data for all years to a single NetCDF.
@@ -504,7 +517,7 @@ class NodeDictClimate:
         """
         output_dir = self.config.node_nc_output_dir
         os.makedirs(output_dir, exist_ok=True)
-        nc_path = os.path.join(output_dir, NODE_NC_FILE_NAME.format(name=base_name))
+        nc_path = os.path.join(output_dir, NODE_NC_FILE_NAME.format(mask_name=mask_name, rcp=rcp))
 
         cf_bin_to_idx = {label: i for i, label in enumerate(self.cf_bin_labels)}
 
@@ -560,7 +573,7 @@ class NodeDictClimate:
                 "Aggregated wind energy profiles and metrics per node, "
                 "Nexus-E scenario year, and CF bin"
             ),
-            "placement_name": base_name,   # dataset name combined_{mask_name}_{rcp}; key kept for existing readers
+            "placement_name": f"{mask_name}_{rcp}",   # key kept for existing readers
             "created":             pd.Timestamp.now().isoformat(),
             "source":              "wind_node_nc_climate",
             "turbine_capacity_MW": self.turbine_capacity_mw,
@@ -588,7 +601,7 @@ class NodeDictClimate:
     # Nexus-E CSV output
     # =========================================================================
 
-    def _save_nexus_csv(self, year_results: Dict[int, Dict], base_name: str) -> None:
+    def _write_node_profiles_csv(self, year_results: Dict[int, Dict], mask_name: str, rcp: str) -> None:
         """
         Export all years to a single CSV for Nexus-E.
 
@@ -597,7 +610,7 @@ class NodeDictClimate:
         """
         output_dir = self.config.node_nc_output_dir
         os.makedirs(output_dir, exist_ok=True)
-        csv_path = os.path.join(output_dir, NODE_CSV_FILE_NAME.format(name=base_name))
+        csv_path = os.path.join(output_dir, NODE_CSV_FILE_NAME.format(mask_name=mask_name, rcp=rcp))
 
         hour_cols = [f"h{h + 1:04d}" for h in range(self.n_hours)]
         rows = []
@@ -629,24 +642,14 @@ class NodeDictClimate:
     # =========================================================================
 
     def _create_summary_all_datasets(self) -> None:
-        """Load all node_dict_*.nc files and write an Excel summary (one row per node/year/bin)."""
+        """Load all node_profiles_*.nc files and write an Excel summary (one row per node/year/bin)."""
         output_dir = self.config.node_nc_output_dir
         validation_dir = self.config.node_nc_validation_output_dir
 
-        nc_files = sorted(Path(output_dir).glob(f"{NODE_NC_PREFIX}*.nc"))
+        nc_files = get_node_nc_files(self.config)
         if not nc_files:
             logging.warning(f"No NC files found in {output_dir}")
             return
-        allowed_masks = self.config.processing.placement_masks
-        if allowed_masks:
-            nc_files = [
-                f for f in nc_files
-                if any(
-                    f.stem.startswith(f"{NODE_NC_PREFIX}{COMBINED_PLACEMENT_NAME}_{m}_")
-                    for m in allowed_masks
-                )
-            ]
-            logging.info(f"placement_masks filter: {len(nc_files)} NC file(s) selected for summary")
 
         logging.info(f"Creating summary from {len(nc_files)} NC files...")
         rows = []

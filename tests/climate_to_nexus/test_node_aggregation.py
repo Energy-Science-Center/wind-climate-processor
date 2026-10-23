@@ -1,3 +1,4 @@
+import dataclasses
 from pathlib import Path
 
 import numpy as np
@@ -5,7 +6,7 @@ import pandas as pd
 import pytest
 
 from climate_to_nexus.config import get_config
-from climate_to_nexus.node_aggregation import NodeDictClimate
+from climate_to_nexus.node_aggregation import NodeDictClimate, get_node_nc_files
 from tests.climate_to_nexus.test_config import PLAYLIST
 
 # turbine_capacity_mw of the test playlist (MW)
@@ -82,3 +83,24 @@ class TestAggregateByNodeCfBin:
 
         # Assert
         assert np.isnan(result[("N1", "cat2")]["hourly_profile"]).all()
+
+
+class TestGetNodeNcFiles:
+    def test_only_files_of_the_listed_masks_are_returned(self, tmp_path):
+        # Arrange: mask "30bio" must not select "30bio_30land", whose name starts the same
+        config = get_config(PLAYLIST)
+        config = dataclasses.replace(
+            config,
+            processing=dataclasses.replace(config.processing, placement_masks=("30bio",)),
+            paths=dataclasses.replace(config.paths, node_nc_dir=tmp_path),
+        )
+        config.node_nc_output_dir.mkdir(parents=True)
+        for name in ["node_profiles_30bio_rcp26.nc", "node_profiles_30bio_rcp85.nc",
+                     "node_profiles_30bio_30land_rcp26.nc"]:
+            (config.node_nc_output_dir / name).write_bytes(b"")
+
+        # Act
+        nc_files = get_node_nc_files(config)
+
+        # Assert
+        assert [nc_file.name for nc_file in nc_files] == ["node_profiles_30bio_rcp26.nc", "node_profiles_30bio_rcp85.nc"]
