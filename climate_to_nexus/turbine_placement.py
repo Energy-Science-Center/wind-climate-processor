@@ -48,6 +48,7 @@ from scipy.spatial import KDTree
 from datetime import datetime
 from typing import List, Optional, Tuple
 
+from climate_to_nexus.config import PipelineConfig
 from climate_to_nexus.constants import (
     CAPACITY_FACTOR_FILE_NAME,
     CF_BIN_DISPLAY_LABELS,
@@ -65,19 +66,8 @@ from climate_to_nexus.constants import (
 # Configuration
 # =============================================================================
 
-def _deep_merge(base: dict, overrides: dict) -> dict:
-    """Recursively merge overrides into base (in-place). Returns base."""
-    for k, v in overrides.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
-            _deep_merge(base[k], v)
-        else:
-            base[k] = v
-    return base
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(levelname)s - %(message)s",
-)
+# Time steps per chunk of the temporal mean of the CF NetCDF (memory only, no effect on the result).
+CF_MEAN_TIME_CHUNK_SIZE = 500
 
 
 # =============================================================================
@@ -95,12 +85,11 @@ class WindTurbinePlacement:
        assignment, GeoJSON output and validation report.
 
     Example:
-        >>> processor = WindTurbinePlacement()
-        >>> processor.process()
+        >>> WindTurbinePlacement(config).process()
     """
 
-    def __init__(self):
-        self.config = {}
+    def __init__(self, config: PipelineConfig):
+        self.config = config
         self.gdf_municipalities: Optional[gpd.GeoDataFrame] = None
         self.wind_raster: Optional[xr.DataArray] = None
         self.windtopo_valid_mask: Optional[xr.DataArray] = None
@@ -112,7 +101,7 @@ class WindTurbinePlacement:
 
     def process(self) -> None:
         """Run the complete pipeline for all configured RCP scenarios."""
-        rcp_scenarios = self.config.get("processing", {}).get("scenarios", ["rcp26"])
+        rcp_scenarios = self.config.processing.rcps
 
         self._load_municipalities()
         self._validate_mask_configuration()
@@ -129,7 +118,7 @@ class WindTurbinePlacement:
         Average the resampled CF TIFs across all RCP scenarios, run turbine
         placement on the result, and save outputs under the 'combined' label.
         """
-        cf_mean_dir = Path(self.config["paths"]["climate_cf_mean_tif_dir"])
+        cf_mean_dir = Path(self.config.paths.climate_cf_mean_tif_dir)
         combined_tif = cf_mean_dir / CF_MEAN_MASK_GRID_TIF_FILE_NAME.format(rcp=COMBINED_PLACEMENT_NAME)
 
         if not combined_tif.exists():
@@ -166,20 +155,18 @@ class WindTurbinePlacement:
     # =========================================================================
 
     def _create_output_directories(self, rcp: str) -> None:
-        paths = self.config["paths"]
-        Path(os.path.join(paths["turbine_placement_geojson_dir"], rcp)).mkdir(parents=True, exist_ok=True)
-        Path(os.path.join(paths["turbine_placement_validation_dir"], rcp)).mkdir(parents=True, exist_ok=True)
+        paths = self.config.paths
+        (paths.turbine_placement_geojson_dir / rcp).mkdir(parents=True, exist_ok=True)
+        (paths.turbine_placement_validation_dir / rcp).mkdir(parents=True, exist_ok=True)
         logging.info(f"Output directories ready for {rcp}")
  
     def _load_municipalities(self) -> None:
-        gdf_path = self.config["paths"]["municipalities_shp"]
+        gdf_path = self.config.paths.municipalities_shp
         self.gdf_municipalities = gpd.read_file(gdf_path)
         logging.info(f"Loaded {len(self.gdf_municipalities)} municipalities")
 
     def _validate_mask_configuration(self) -> None:
-        placement_masks_dir = self.config.get("paths", {}).get("placement_masks_dir")
-        if not placement_masks_dir:
-            raise ValueError("masks.placement_masks_dir not defined in config")
+        placement_masks_dir = self.config.paths.placement_masks_dir
         folder_path = Path(placement_masks_dir)
         if not folder_path.exists():
             raise FileNotFoundError(f"placement_masks_dir not found: {placement_masks_dir}")
@@ -190,14 +177,10 @@ class WindTurbinePlacement:
 
     def _load_windtopo_data_mask(self) -> None:
         """
-        If masks.use_windtopo_data_mask is true, load the WindTopo mask TIF directly.
-        Pixels that are NaN in the TIF are excluded from turbine placement.
+        Load the WindTopo mask TIF; pixels that are NaN in it are excluded from turbine placement.
         The mask is stored in EPSG:4326 to match the wind raster.
         """
-        if not self.config.get("paths", {}).get("use_windtopo_data_mask", True):
-            return
-
-        mask_tif_path = self.config["paths"]["wind_topo_mask"]
+        mask_tif_path = self.config.paths.windtopo_mask
         logging.info(f"Building WindTopo data mask from: {mask_tif_path}")
 
         da = rxr.open_rasterio(mask_tif_path, masked=True).isel(band=0, drop=True)
@@ -223,7 +206,7 @@ class WindTurbinePlacement:
         Returns:
             (lat_min, lat_max, lon_min, lon_max) with a 0.1° buffer.
         """
-        path = self.config["paths"]["wind_topo_mask"]
+        path = self.config.paths.windtopo_mask
         logging.info(f"Reading WindTopo bounds from: {path}")
         da = rxr.open_rasterio(path, masked=True)
         if da.rio.crs is None:
@@ -261,7 +244,7 @@ class WindTurbinePlacement:
         Load climate capacity factor NC for *rcp*, crop to Switzerland,
         compute temporal mean, and save as a GeoTIFF.
         """
-        nc_path = os.path.join(self.config["paths"]["wind_capacity_factor_dir"], CAPACITY_FACTOR_FILE_NAME.format(rcp=rcp))
+        nc_path = os.path.join(self.config.paths.wind_capacity_factor_dir, CAPACITY_FACTOR_FILE_NAME.format(rcp=rcp))
 
         logging.info(f"[compute_climate_cf_mean_tif] rcp={rcp}")
         logging.info(f"  output: {out_tif_path}")
@@ -280,15 +263,9 @@ class WindTurbinePlacement:
         da = self._bbox_crop(da, (lat_min, lat_max), (lon_min, lon_max))
         logging.info(f"  Shape after crop: {da.shape}")
 
-        # 4. Optionally restrict to a single year
-        single_year = self.config.get("processing", {}).get("single_year")
-        if single_year is not None:
-            da = da.sel(time=da["time"].dt.year == single_year)
-            logging.info(f"  single_year={single_year}: {len(da['time'])} time steps")
-
-        # 5. Temporal mean over all years — computed in time-chunks to show progress
+        # 4. Temporal mean over all years — computed in time-chunks to show progress
         n_time = da.sizes["time"]
-        chunk_size = self.config.get("processing", {}).get("temporal_mean_chunk_size", 500)
+        chunk_size = CF_MEAN_TIME_CHUNK_SIZE
         n_chunks = (n_time + chunk_size - 1) // chunk_size
         logging.info(
             f"  Computing temporal mean over {n_time} time steps "
@@ -316,7 +293,7 @@ class WindTurbinePlacement:
 
     def _get_or_prepare_resampled_cf_tif(self, rcp: str, mean_tif_path: str) -> str:
         """Resample the CF TIF to the resolution of the placement masks."""
-        cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
+        cf_mean_dir = self.config.paths.climate_cf_mean_tif_dir
         resampled_tif = os.path.join(cf_mean_dir, CF_MEAN_MASK_GRID_TIF_FILE_NAME.format(rcp=rcp))
 
         if os.path.exists(resampled_tif):
@@ -324,7 +301,7 @@ class WindTurbinePlacement:
             return resampled_tif
 
         # Pick any placement mask as resolution reference (all share the same grid)
-        placement_masks_dir = self.config["paths"]["placement_masks_dir"]
+        placement_masks_dir = self.config.paths.placement_masks_dir
         ref_paths = list(Path(placement_masks_dir).glob("*.tif")) + list(
             Path(placement_masks_dir).glob("*.tiff")
         )
@@ -356,11 +333,11 @@ class WindTurbinePlacement:
         reprojected to EPSG:4326 and used directly — the hourly NC/Zarr files
         are not touched.
         """
-        cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
+        cf_mean_dir = self.config.paths.climate_cf_mean_tif_dir
         mean_tif    = os.path.join(cf_mean_dir, CF_MEAN_TIF_FILE_NAME.format(rcp=rcp))
 
         if not os.path.exists(mean_tif):
-            wind_atlas_tif = self.config.get("paths", {}).get("wind_atlas_cf_tif")
+            wind_atlas_tif = self.config.paths.wind_atlas_cf_tif
             if wind_atlas_tif:
                 logging.info(f"wind_atlas_cf_tif set — using: {wind_atlas_tif}")
                 self._prepare_wind_atlas_cf_tif(wind_atlas_tif, mean_tif)
@@ -458,18 +435,15 @@ class WindTurbinePlacement:
     # =========================================================================
 
     def _process_all_masks(self, rcp: str) -> None:
-        """Process every .tif file found in placement_masks_dir (one in test mode)."""
-        folder_path = Path(self.config["paths"]["placement_masks_dir"])
+        """Process every .tif file in placement_masks_dir, or only the masks named in placement_masks."""
+        folder_path = Path(self.config.paths.placement_masks_dir)
         tif_files = sorted(
             list(folder_path.glob("*.tif")) + list(folder_path.glob("*.tiff"))
         )
-        allowed_masks = self.config.get("processing", {}).get("placement_masks")
+        allowed_masks = self.config.processing.placement_masks  # single_mask is resolved into this list
         if allowed_masks:
             tif_files = [f for f in tif_files if f.stem in allowed_masks]
             logging.info(f"placement_masks filter: {len(tif_files)} mask(s) selected")
-        elif self.config.get("processing", {}).get("single_mask", False):
-            tif_files = tif_files[:1]
-            logging.info(f"single_mask=true: processing only {tif_files[0].name if tif_files else 'none'}")
         for tif_file in tif_files:
             mask_name = tif_file.stem
             gdf_placed, df_summary = self._process_mask(mask_name, str(tif_file))
@@ -520,7 +494,7 @@ class WindTurbinePlacement:
         points = np.column_stack([xs, ys])
 
         logging.info(f"Valid cells before CF filter: {len(points)}")
-        cf_threshold = self.config["processing"].get("CF_threshold", 0.12)
+        cf_threshold = self.config.processing.placement_cf_threshold
         ok = cf_values >= cf_threshold
         points, cf_values = points[ok], cf_values[ok]
         logging.info(f"Valid cells after CF >= {cf_threshold}: {len(points)}")
@@ -535,7 +509,7 @@ class WindTurbinePlacement:
         xs_m, ys_m = to_2056.transform(grid_cells[:, 0], grid_cells[:, 1])
         grid_cells_m = np.column_stack([xs_m, ys_m])
 
-        min_dist = self.config["processing"].get("distance_threshold_m", 500)
+        min_dist = self.config.processing.placement_min_distance_m
         placed_m = self._place_turbines_greedy(grid_cells_m, cf_values, min_dist)
         logging.info(f"Turbines placed: {len(placed_m)}")
 
@@ -546,7 +520,7 @@ class WindTurbinePlacement:
             for x, y, cf in placed_m
         ]
 
-        cap_mw = self.config["processing"].get("turbine_capacity_MW", 2.35)
+        cap_mw = self.config.processing.turbine_capacity_mw
         twh = sum(cf for _, _, cf in placed) * cap_mw * HOURS_PER_YEAR / 1e6
         logging.info(f"Est. annual generation for '{mask_name}': {twh:.3f} TWh")
         return placed
@@ -589,7 +563,7 @@ class WindTurbinePlacement:
             .reset_index()
         )
         df_summary["mask"] = mask_name
-        cap_mw = self.config["processing"].get("turbine_capacity_MW", 2.35)
+        cap_mw = self.config.processing.turbine_capacity_mw
         df_summary["P_MW"] = df_summary["N"] * cap_mw
         df_summary["E_GWh"] = df_summary["N"] * df_summary["cf_mean"] * HOURS_PER_YEAR * cap_mw / 1e3
 
@@ -603,7 +577,7 @@ class WindTurbinePlacement:
     def _save_geojson(
         self, mask_name: str, rcp: str, gdf_placed: gpd.GeoDataFrame
     ) -> None:
-        out_dir = os.path.join(self.config["paths"]["turbine_placement_geojson_dir"], rcp)
+        out_dir = os.path.join(self.config.paths.turbine_placement_geojson_dir, rcp)
         path = os.path.join(out_dir, TURBINE_PLACEMENT_FILE_NAME.format(mask_name=mask_name))
         gdf_placed.to_file(path, driver="GeoJSON")
         logging.info(f"Saved GeoJSON: {path}")
@@ -632,7 +606,7 @@ class WindTurbinePlacement:
             .reset_index()
         )
 
-        out_dir = os.path.join(self.config["paths"]["turbine_placement_validation_dir"], rcp)
+        out_dir = os.path.join(self.config.paths.turbine_placement_validation_dir, rcp)
         path = os.path.join(
             out_dir, f"validation_all_masks_{datetime.now().strftime('%Y-%m-%d')}.xlsx"
         )
@@ -646,12 +620,6 @@ class WindTurbinePlacement:
 # Entry points
 # =============================================================================
 
-def main(overrides: dict = None):
-    processor = WindTurbinePlacement()
-    if overrides:
-        _deep_merge(processor.config, overrides)
-    processor.process()
-
-
-if __name__ == "__main__":
-    main()
+def main(config: PipelineConfig) -> None:
+    """Place turbines on every mask and write one GeoJSON per mask plus the validation Excel."""
+    WindTurbinePlacement(config).process()
