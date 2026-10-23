@@ -245,6 +245,25 @@ def extrapolate_wind_speed(
     return wind_speed * (target_height / original_height) ** exponent
 
 
+def get_capacity_factor(wind_speed: np.ndarray, power_curve: pd.Series, step: float) -> np.ndarray:
+    """Return the capacity factor (0-1) of each wind speed (m/s) from a normalised power curve table.
+
+    power_curve is indexed by wind speed in steps of `step` m/s; speeds outside the table give 0
+    (below cut-in, above cut-out), NaN stays NaN.
+    """
+    power_table = power_curve.values
+    min_ws = power_curve.index.min()
+    max_ws = power_curve.index.max()
+    nan_mask = ~np.isfinite(wind_speed)
+    ws_safe = np.where(nan_mask, 0.0, wind_speed)
+    idx = ((ws_safe - min_ws) / step).astype(int)
+    idx = np.clip(idx, 0, len(power_table) - 1)
+    power = power_table[idx]
+    power[(ws_safe < min_ws) | (ws_safe > max_ws)] = 0.0
+    power[nan_mask] = np.nan
+    return power
+
+
 def compute_wind_power(
     wind_speed: xr.DataArray,
     power_curve: pd.Series,
@@ -256,22 +275,8 @@ def compute_wind_power(
     Compute normalized power output using a precomputed power curve and wind speed data.
     Uses xarray.map_blocks for high-performance Dask execution.
     """
-    power_table = power_curve.values
-    min_ws = power_curve.index.min()
-    max_ws = power_curve.index.max()
-
     def blockwise_lookup(ws_block: np.ndarray) -> np.ndarray:
-        """
-        Fast lookup applied to each block of wind speeds (NumPy array).
-        """
-        nan_mask = ~np.isfinite(ws_block)
-        ws_safe = np.where(nan_mask, 0.0, ws_block)
-        idx = ((ws_safe - min_ws) / step).astype(int)
-        idx = np.clip(idx, 0, len(power_table) - 1)
-        power = power_table[idx]
-        power[(ws_safe < min_ws) | (ws_safe > max_ws)] = 0.0
-        power[nan_mask] = np.nan
-        return power
+        return get_capacity_factor(ws_block, power_curve, step)
 
     # Wrap the blockwise function to make it xarray-compatible
     def xr_blockwise_lookup(ws_block: xr.DataArray) -> xr.DataArray:
