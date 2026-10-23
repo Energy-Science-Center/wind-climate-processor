@@ -14,10 +14,7 @@ import sys
 import traceback
 from pathlib import Path
 
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
+import tomllib
 
 logging.basicConfig(
     level=logging.INFO,
@@ -62,16 +59,6 @@ def _resolve_single_mask(overrides: dict) -> None:
     first_mask = tif_files[0].stem
     log.info(f"single_mask=true → resolved to placement_masks=['{first_mask}']")
     overrides.setdefault("processing", {})["placement_masks"] = [first_mask]
-
-
-def _deep_merge(base: dict, overrides: dict) -> dict:
-    """Recursively merge overrides into base (in-place). Returns base."""
-    for k, v in overrides.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
-            _deep_merge(base[k], v)
-        else:
-            base[k] = v
-    return base
 
 
 def run_step(name: str, fn, overrides: dict) -> bool:

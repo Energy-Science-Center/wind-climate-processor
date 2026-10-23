@@ -36,10 +36,7 @@ import pandas as pd
 import xarray as xr
 from scipy.spatial import cKDTree
 
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
+import tomllib
 
 from wind_bias_correction import (
     _drop_feb29,

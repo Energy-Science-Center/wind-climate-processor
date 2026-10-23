@@ -40,7 +40,6 @@ Or toggle via run_pipeline.toml:
 import logging
 import os
 from pathlib import Path
-from typing import Optional
 
 import matplotlib
 matplotlib.use("Agg")
@@ -51,11 +50,6 @@ import rioxarray as rxr
 import xarray as xr
 from rasterio.enums import Resampling
 from scipy.spatial import cKDTree
-
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
 
 logging.basicConfig(
     level=logging.INFO,
@@ -71,13 +65,6 @@ def _deep_merge(base: dict, overrides: dict) -> dict:
         else:
             base[k] = v
     return base
-
-
-def _load_config(config_path: Optional[str] = None) -> dict:
-    if config_path is None:
-        return {}
-    with open(config_path, "rb") as f:
-        return tomllib.load(f)
 
 
 # =============================================================================
@@ -132,7 +119,6 @@ def _save_coarse_cell_means(
     year: int,
     out_dir: str,
 ) -> None:
-    import rioxarray  # noqa: F401
     sim_shape = sim_lats_2d.shape
     coarse_grid = np.full(sim_shape, np.nan, dtype=np.float32)
     for cell_idx in np.unique(nn_idx):
@@ -219,8 +205,8 @@ def _save_annual_mean_diagnostics(
 # Main
 # =============================================================================
 
-def main(overrides: dict = None, config_path: Optional[str] = None) -> None:
-    config = _load_config(config_path)
+def main(overrides: dict = None) -> None:
+    config = {}
     if overrides:
         _deep_merge(config, overrides)
 

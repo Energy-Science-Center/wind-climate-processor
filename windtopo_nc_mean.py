@@ -24,32 +24,12 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import List
 
 import pandas as pd
 import rioxarray
 import xarray as xr
 from rasterio.enums import Resampling
-
-try:
-    import tomllib          # Python 3.11+
-except ModuleNotFoundError:
-    import tomli as tomllib  # pip install tomli
-
-
-# =============================================================================
-# Config
-# =============================================================================
-
-def load_config(config_path: Optional[str] = None) -> Dict:
-    if config_path is None:
-        return {}
-    config_path = Path(config_path)
-    if not config_path.exists():
-        raise FileNotFoundError(f"Config not found: {config_path}")
-    with open(config_path, "rb") as f:
-        return tomllib.load(f)
-
 
 # =============================================================================
 # Step 1 – TIF files → NC
@@ -161,8 +141,8 @@ def nc_mean_to_tif(nc_path: str, out_tif: str) -> None:
 # Main
 # =============================================================================
 
-def main(overrides: dict = None, config_path: Optional[str] = None) -> None:
-    cfg = load_config(config_path)
+def main(overrides: dict = None) -> None:
+    cfg = {}
     if overrides:
         _deep_merge(cfg, overrides)
 
