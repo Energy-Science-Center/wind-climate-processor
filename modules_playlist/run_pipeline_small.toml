@@ -1,0 +1,86 @@
+# =============================================================================
+# Small test run: same settings as run_pipeline.toml, inputs cropped to a small box.
+# 1. python -m tools.make_small_dataset modules_playlist/run_pipeline_small.toml
+# 2. python run_pipeline.py --config modules_playlist/run_pipeline_small.toml
+# Box: lon 7.95-8.20, lat 47.40-47.60 (Jura, Aargau): 84 x 72 WindTopo pixels;
+# in the 2026-09-23 run about 90 turbines (mask base) at 9 strgrid2040 nodes, CF 0.12-0.28.
+# =============================================================================
+[small_dataset]
+lat = [47.40, 47.60]
+lon = [7.95, 8.20]
+climate_margin_deg = 0.25
+source_climate_3h_11km_dir     = "data/1_inputs/climate_wind/wind_speed_3h_11km"
+source_wind_historical_tif_dir = "data/1_inputs/climate_wind/historical_1h_265m_tif"
+source_placement_masks_dir     = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/combined_mask/2026-09-02"
+target_dir                     = "data/small/inputs"
+
+[run]
+windtopo_nc            = true
+downscale_wind         = true
+validate_downscaling   = true
+compute_wind_power     = true
+wind_turbine_placement = true
+wind_node_nc           = true
+export_nexuse_files    = true
+
+[processing]
+scenarios    = ["rcp26", "rcp85"]
+target_years = [2030]
+ref_year     = 2016
+turbine_type = "E-92/2350"
+strgrid      = "strgrid2040"
+
+single_mask     = false
+combined_rcp_cf = true
+output_format   = "db-format"
+
+windtopo_full_year = true
+
+downscaling_method = "pooled_percentile_qdm"
+n_quantiles        = 100
+simh_years         = [2016, 2035]
+n_percentiles      = 99
+
+[paths]
+# --- external, read-only (machine-specific) ---
+strgrid_dir           = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/strgrid"
+gensTemplate          = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/nexuse_templates/gensTemplate.csv"
+municipalities_shp    = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/municipality_shp/municipality_shp.shp"
+# --- cropped inputs ---
+placement_masks_dir     = "data/small/inputs/placement_masks"
+climate_3h_11km_dir     = "data/small/inputs/wind_speed_3h_11km"
+wind_historical_tif_dir = "data/small/inputs/historical_1h_265m_tif"
+wind_topo_mask          = "data/small/inputs/historical_1h_265m_tif/CH_OREES_mask_2016_1h_quarterPx_2016010100_2016010105_vel_resX5_wt_100.tif"
+# --- outputs of the small run (all under data/small/output) ---
+wind_historical_nc_dir           = "data/small/output/historical_1h_265m"
+wind_speed_1h_11km_dir           = "data/small/output/wind_speed_1h_11km"
+downscaling_validation_dir       = "data/small/output/downscaling_validation"
+wind_downscaled_dir              = "data/small/output/downscaled_data"
+wind_capacity_factor_dir         = "data/small/output/capacity_factor_1h_250m"
+climate_cf_mean_tif_dir          = "data/small/output/climate_cf_mean"
+turbine_placement_validation_dir = "data/small/output/turbine_placement/validation"
+node_nc_validation_dir           = "data/small/output/node_nc_validation"
+turbine_placement_geojson_dir    = "data/small/output/turbine_placement/geojson"
+node_nc_dir                      = "data/small/output/wind_node_nc"
+nexuse_csv_dir                   = "data/small/output/nexuse"
+
+[performance]
+dask_num_workers        = 4
+dask_threads_per_worker = 9
+dask_threads            = 8
+available_ram_gb        = 8
+
+[year_map.rcp26]
+"2030" = 2030
+"2040" = 2039
+"2050" = 2052
+
+[year_map.rcp85]
+"2030" = 2032
+"2040" = 2039
+"2050" = 2051
+
+[costs]
+# Reference nexus-e-framework checkout (equals master, REFACTOR_PLAN.md D12b/D15)
+data_dir      = "H:/repos/nexus-e-psl-server/nexus-e-framework/nexus_e/core_modules/update_inv_costs/cost_data"
+cost_scenario = "Reference"
