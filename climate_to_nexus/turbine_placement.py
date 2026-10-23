@@ -113,32 +113,12 @@ class WindTurbinePlacement:
     def process(self) -> None:
         """Run the complete pipeline for all configured RCP scenarios."""
         rcp_scenarios = self.config.get("processing", {}).get("scenarios", ["rcp26"])
-        combined_rcp_cf = self.config.get("processing", {}).get("combined_rcp_cf", False)
 
         self._load_municipalities()
         self._validate_mask_configuration()
         self._load_windtopo_data_mask()
 
-        if combined_rcp_cf:
-            logging.info("=" * 70)
-            logging.info("combined_rcp_cf=true: running combined placement only")
-            logging.info("=" * 70)
-            self._process_combined_placement(rcp_scenarios)
-        else:
-            for rcp in rcp_scenarios:
-                logging.info("=" * 70)
-                logging.info(f"Processing RCP: {rcp}")
-                logging.info("=" * 70)
-
-                self.all_gdfs = []
-                self.all_summaries = []
-
-                self._create_output_directories(rcp)
-                cf_tif_path = self._get_or_prepare_climate_cf_tif(rcp)
-                cf_tif_path = self._get_or_prepare_resampled_cf_tif(rcp, cf_tif_path)
-                self.wind_raster = self._load_wind_raster(cf_tif_path)
-                self._process_all_masks(rcp)
-                self._save_combined_validation(rcp)
+        self._process_combined_placement(rcp_scenarios)
 
         logging.info("=" * 70)
         logging.info("All RCP scenarios complete!")

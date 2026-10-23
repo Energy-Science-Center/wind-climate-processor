@@ -31,7 +31,6 @@ turbine_type = "E-92/2350"
 strgrid      = "strgrid2040"
 
 single_mask     = false
-combined_rcp_cf = true
 output_format   = "db-format"
 
 windtopo_full_year = true

@@ -563,17 +563,15 @@ def main(overrides: dict = None) -> None:
     if not nc_files:
         raise ValueError(f"No {NODE_NC_PREFIX}*.nc files found in: {node_nc_dir}")
     allowed_masks = config.get("processing", {}).get("placement_masks")
-    combined_rcp_cf = config.get("processing", {}).get("combined_rcp_cf", False)
     if allowed_masks:
         nc_files = [
             f for f in nc_files
             if any(
-                f.stem.startswith(f"{NODE_NC_PREFIX}{COMBINED_PLACEMENT_NAME}_{m}_") if combined_rcp_cf
-                else f.stem.startswith(f"{NODE_NC_PREFIX}{m}_")
+                f.stem.startswith(f"{NODE_NC_PREFIX}{COMBINED_PLACEMENT_NAME}_{m}_")
                 for m in allowed_masks
             )
         ]
-        logging.info(f"placement_masks filter (combined={combined_rcp_cf}): {len(nc_files)} NC file(s) selected")
+        logging.info(f"placement_masks filter: {len(nc_files)} NC file(s) selected")
     else:
         logging.info(f"Found {len(nc_files)} NC files")
 
