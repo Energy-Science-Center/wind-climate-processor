@@ -29,15 +29,6 @@ log = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = Path(__file__).parent / "modules_playlist" / "run_pipeline.toml"
 
-# A stage is skipped (and counted as failed) when its prerequisite failed in this run.
-STAGE_PREREQUISITES = {
-    "downscaling":       "observations",
-    "capacity_factors":  "downscaling",
-    "node_aggregation":  "turbine_placement",
-    "nexuse_export":     "node_aggregation",
-}
-
-
 def get_single_mask_config(config: PipelineConfig) -> PipelineConfig:
     """Return the config with placement_masks set to the first mask when single_mask is on.
 
@@ -48,8 +39,7 @@ def get_single_mask_config(config: PipelineConfig) -> PipelineConfig:
     masks_dir = config.paths.placement_masks_dir
     tif_files = sorted(list(masks_dir.glob("*.tif")) + list(masks_dir.glob("*.tiff")))
     if not tif_files:
-        log.warning(f"single_mask=true but no .tif files found in: {masks_dir}")
-        return config
+        raise FileNotFoundError(f"single_mask=true but no .tif files found in: {masks_dir}")
     first_mask = tif_files[0].stem
     log.info(f"single_mask=true -> placement_masks=['{first_mask}']")
     return dataclasses.replace(
@@ -78,6 +68,19 @@ def run_step(name: str, fn: Callable[[], None]) -> bool:
     log.info(f"STEP DONE: {name}")
     log.info("=" * 70)
     return True
+
+
+def run_stages(config: PipelineConfig, stages: dict[str, Callable[[PipelineConfig], None]]) -> str | None:
+    """Run the stages switched on in [run], in the given order; return the first failed stage, or None.
+
+    Every stage reads the outputs of the earlier ones, so the run stops at the first failure.
+    """
+    for name, stage_main in stages.items():
+        if not getattr(config.run, name):
+            continue
+        if not run_step(name, lambda stage=stage_main: stage(config)):
+            return name
+    return None
 
 
 if __name__ == "__main__":
@@ -109,21 +112,12 @@ if __name__ == "__main__":
         "node_aggregation": node_aggregation.main,
         "nexuse_export": nexuse_export.main,
     }
-    failed_steps = []
-    for name, stage_main in stages.items():
-        if not getattr(config.run, name):
-            continue
-        prerequisite = STAGE_PREREQUISITES.get(name)
-        if prerequisite in failed_steps:
-            log.error(f"Skipping {name} — prerequisite '{prerequisite}' failed")
-            failed_steps.append(name)
-        elif not run_step(name, lambda stage=stage_main: stage(config)):
-            failed_steps.append(name)
+    failed_stage = run_stages(config, stages)
+    if failed_stage:
+        log.error(f"PIPELINE STOPPED — stage '{failed_stage}' failed; later stages were not run")
+        sys.exit(1)
 
     log.info("")
     log.info("=" * 70)
-    if failed_steps:
-        log.error(f"PIPELINE FINISHED WITH ERRORS — failed steps: {', '.join(failed_steps)}")
-    else:
-        log.info("PIPELINE COMPLETE — all steps succeeded")
+    log.info("PIPELINE COMPLETE — all steps succeeded")
     log.info("=" * 70)
