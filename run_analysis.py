@@ -12,17 +12,12 @@ Which analyses to run is controlled by [run] booleans in run_analysis.toml.
 from __future__ import annotations
 
 import logging
-import os
-import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
+import tomllib
 
 logging.basicConfig(
     level=logging.INFO,
@@ -386,7 +381,6 @@ def downscaling_bias_check(paths: dict, year_map: dict):
     import xarray as xr
     import matplotlib.pyplot as plt
     import matplotlib.gridspec as gridspec
-    from scipy.spatial import KDTree
 
     wind_dir  = paths["climate_3h_11km_dir"]
     hist_nc   = Path(paths["wind_historical_nc_dir"]) / "WindTopo_windspeed_100m_res5x.nc"
@@ -415,7 +409,6 @@ def downscaling_bias_check(paths: dict, year_map: dict):
 
     YEAR = 2016
     STEPS_3H = 2920
-    STEPS_1H = 8760
 
     nominal_years = [2030, 2040, 2050]
 
@@ -465,9 +458,6 @@ def downscaling_bias_check(paths: dict, year_map: dict):
     )
 
     tree_raw, n_lons_raw = _build_tree_from_nc(raw_nc_26)
-    u_cells_raw, _ = np.unique(
-        _assign_cells(gdf, tree_raw), return_inverse=True
-    )
     u_cells_raw  = np.unique(_assign_cells(gdf, tree_raw))
     u_rows_raw   = u_cells_raw // n_lons_raw
     u_cols_raw   = u_cells_raw % n_lons_raw
@@ -607,7 +597,6 @@ def downscaling_bias_check(paths: dict, year_map: dict):
     if any(v is not None for v in diag_data.values()):
         import matplotlib.pyplot as plt
         LABELS_RCP = {"rcp26": "RCP 2.6", "rcp85": "RCP 8.5"}
-        COLORS_RCP = {"rcp26": "#4575b4", "rcp85": "#d73027"}
         fig, axes = plt.subplots(1, 2, figsize=(14, 5), sharey=True)
         x     = np.arange(len(nominal_years))
         width = 0.25
@@ -801,7 +790,6 @@ def cf_boxplots(paths: dict, year_map: dict, scenarios: list):
 
         cf_var = list(ds.data_vars)[0]
         source_years = sorted(year_map[rcp].values())
-        nominal_years_sorted = sorted(year_map[rcp].keys())
 
         percentiles = [0.05, 0.25, 0.5, 0.75, 0.95]
         q_per_year  = []

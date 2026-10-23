@@ -1,6 +1,5 @@
 import numpy as np
 import pandas as pd
-import pytest
 import xarray as xr
 
 from wind_bias_correction import _drop_feb29, apply_pooled_percentile_qdm, interpolate_to_hourly
