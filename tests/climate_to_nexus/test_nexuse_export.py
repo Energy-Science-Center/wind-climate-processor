@@ -17,9 +17,10 @@ from climate_to_nexus.nexuse_export import (
 ANNUITY_5_PERCENT_30_YEARS = 0.0650514
 
 
-def _write_cost_data(folder: Path, fom_percent: float, fom_absolute: float | None) -> None:
+def _write_cost_data(folder: Path, fom_percent: float | None, fom_absolute: float | None,
+                     unit: str = "CHF/kWe") -> None:
     pd.DataFrame({
-        "Technology": ["WindOn"], "Size": [None], "Year": [2030], "Unit": ["CHF/kWe"],
+        "Technology": ["WindOn"], "Size": [None], "Year": [2030], "Unit": [unit],
         "Variant": ["Reference"], "Investment_cost": [1000.0],
     }).to_csv(folder / "investment_costs.csv", index=False)
     pd.DataFrame({"Technology": ["WindOn"], "WACC": [0.05], "Lifetime": [30]}).to_csv(
@@ -62,15 +63,32 @@ class TestBuildYearConfig:
         assert costs["Fixed O&M Costs (Euro/MW/yr)"] == pytest.approx(22000.0)
         assert costs["Lifetime (yr)"] == 30.0
 
-    def test_absolute_fom_is_used_before_the_percentage(self, tmp_path):
+    def test_absolute_fom_is_converted_to_mw(self, tmp_path):
         # Arrange
-        _write_cost_data(tmp_path, fom_percent=2.0, fom_absolute=15.0)
+        _write_cost_data(tmp_path, fom_percent=None, fom_absolute=15.0)
 
         # Act
         year_config = _build_year_config(tmp_path, nexus_years=(2030,), scenario="Reference")
 
         # Assert: 15 EUR/kW/yr = 15,000 EUR/MW/yr
         assert year_config[2030]["Fixed O&M Costs (Euro/MW/yr)"] == pytest.approx(15000.0)
+
+    @pytest.mark.parametrize("fom_percent, fom_absolute", [(2.0, 15.0), (None, None)])
+    def test_fom_must_be_given_exactly_once(self, tmp_path, fom_percent, fom_absolute):
+        # Arrange
+        _write_cost_data(tmp_path, fom_percent=fom_percent, fom_absolute=fom_absolute)
+
+        # Act & Assert
+        with pytest.raises(ValueError):
+            _build_year_config(tmp_path, nexus_years=(2030,), scenario="Reference")
+
+    def test_cost_not_per_kw_raises(self, tmp_path):
+        # Arrange
+        _write_cost_data(tmp_path, fom_percent=2.0, fom_absolute=None, unit="CHF/MWe")
+
+        # Act & Assert
+        with pytest.raises(ValueError):
+            _build_year_config(tmp_path, nexus_years=(2030,), scenario="Reference")
 
     def test_missing_year_raises(self, tmp_path):
         # Arrange

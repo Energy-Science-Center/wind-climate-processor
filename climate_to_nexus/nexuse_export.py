@@ -66,17 +66,18 @@ def _read_cost_data(cost_data_dir: Path) -> tuple:
 def _calculate_annualized_costs(df_inv, df_ann, currency_conversion) -> pd.DataFrame:
     df = df_inv.merge(df_ann, on="Technology", how="left")
 
-    missing = df["WACC"].isna()
+    missing = df["WACC"].isna() | df["Lifetime"].isna()
     if missing.any():
-        logging.warning(
-            "No annualization params for: %s — using 5%% WACC, 30yr",
-            df.loc[missing, "Technology"].unique(),
-        )
-        df.loc[missing, "WACC"] = 0.05
-        df.loc[missing, "Lifetime"] = 30
+        raise ValueError(f"No WACC or lifetime in annualization_parameters.csv for: "
+                         f"{sorted(df.loc[missing, 'Technology'].unique())}")
+    not_per_kw = ~df["Unit"].str.contains("/kW", na=False)
+    if not_per_kw.any():
+        raise ValueError(f"Investment costs must be per kW, got units {sorted(df.loc[not_per_kw, 'Unit'].unique())}")
 
-    chf_to_eur = currency_conversion.get(("CHF", "EUR"), 1.1)
     chf_mask = df["Unit"].str.contains("CHF", na=False)
+    if chf_mask.any() and ("CHF", "EUR") not in currency_conversion:
+        raise ValueError("currency_conversion.csv has no CHF -> EUR factor")
+    chf_to_eur = currency_conversion.get(("CHF", "EUR"))
     df["Investment_cost_EUR"] = df["Investment_cost"].copy()
     df.loc[chf_mask, "Investment_cost_EUR"] *= chf_to_eur
 
@@ -105,10 +106,6 @@ def _build_year_config(
         raise ValueError(f"No cost data for technology={technology}, scenario={scenario}")
 
     df_costs = _calculate_annualized_costs(df_inv, df_ann, currency_conversion)
-    df_fom = df_fom.copy()
-    df_fom["percentage_per_investmentCost"] = df_fom["percentage_per_investmentCost"].fillna(0)
-    df_fom["annualized_costs [EUR/kW/Year]"] = df_fom["annualized_costs [EUR/kW/Year]"].fillna(0)
-
     lookup_value = ic_lookup or technology
     year_config = {}
 
@@ -118,6 +115,9 @@ def _build_year_config(
             rows = rows[rows["Size"] == size]
         if rows.empty:
             raise ValueError(f"No cost data for technology={technology}, year={nexus_year}, size='{size}'")
+        if rows["Investment_cost"].nunique() > 1:
+            raise ValueError(f"Several different investment costs for technology={technology}, year={nexus_year}, "
+                             f"size='{size}': {sorted(rows['Investment_cost'].unique())}")
 
         row = rows.iloc[0]
         ann_cost_eur_mw = float(row["annualized_cost"] * 1000)
@@ -127,17 +127,17 @@ def _build_year_config(
             (df_fom["Technology"] == technology) & (df_fom["Year"] == nexus_year)
         ]
         if fom_row.empty:
-            fom_cost = 0.0
+            raise ValueError(f"No fixed O&M costs in FOM_costs.csv for technology={technology}, year={nexus_year}")
+        fom_r = fom_row.iloc[0]
+        pct = fom_r["percentage_per_investmentCost"]
+        ann_fom = fom_r["annualized_costs [EUR/kW/Year]"]
+        if pd.notna(ann_fom) == pd.notna(pct):
+            raise ValueError(f"FOM_costs.csv must give either an absolute cost or a percentage for "
+                             f"technology={technology}, year={nexus_year}, got {ann_fom} and {pct}")
+        if pd.notna(ann_fom):
+            fom_cost = float(ann_fom) * 1000                    # EUR/kW/yr -> EUR/MW/yr
         else:
-            fom_r = fom_row.iloc[0]
-            pct = float(fom_r["percentage_per_investmentCost"])
-            ann_fom = float(fom_r["annualized_costs [EUR/kW/Year]"])
-            if ann_fom > 0:
-                fom_cost = ann_fom * 1000
-            elif pct > 0:
-                fom_cost = raw_cost_eur_mw * (pct / 100)
-            else:
-                fom_cost = 0.0
+            fom_cost = raw_cost_eur_mw * (float(pct) / 100)     # % of the investment cost per year
 
         year_config[nexus_year] = {
             "Fixed O&M Costs (Euro/MW/yr)":    fom_cost,
