@@ -7,7 +7,10 @@ from climate_to_nexus.constants import CLIMATE_3H_FILE_NAME
 from climate_to_nexus.downscaling import (
     drop_feb29,
     apply_pooled_percentile_qdm,
+    get_model_at_pixels,
+    get_pixel_cell_mapping,
     get_simulated_wind_data,
+    get_valid_pixels,
     interpolate_to_hourly,
 )
 
@@ -166,3 +169,52 @@ class TestGetSimulatedWindData:
         # Act & Assert
         with pytest.raises(ValueError):
             get_simulated_wind_data("rcp26", [2030, 2031], tmp_path)
+
+
+class TestPixelCellMapping:
+    @staticmethod
+    def _observations() -> xr.DataArray:
+        # 2 x 3 WindTopo pixels, 2 hours; the pixel at (lat 47.0, lon 8.2) never has data
+        values = np.ones((2, 2, 3))
+        values[:, 1, 2] = np.nan
+        return xr.DataArray(values, coords={"time": pd.date_range("2016-01-01", periods=2, freq="h"),
+                                            "lat": [46.9, 47.0], "lon": [8.0, 8.1, 8.2]},
+                            dims=["time", "lat", "lon"])
+
+    def test_valid_pixels_get_their_nearest_model_cell(self):
+        # Arrange: model cells at lon 8.0 and 8.2 (one latitude)
+        observations = self._observations()
+
+        # Act
+        mapping = get_pixel_cell_mapping(observations, np.array([47.0]), np.array([8.0, 8.2]))
+
+        # Assert: 5 valid pixels; lon 8.0 -> cell 0, lon 8.2 -> cell 1
+        assert mapping.n_valid == 5
+        assert list(mapping.valid_pixel_indices) == [0, 1, 2, 3, 4]
+        assert list(mapping.cell_idx[[0, 2, 3]]) == [0, 1, 0]
+
+    def test_model_values_are_copied_to_the_pixels_of_their_cell(self):
+        # Arrange
+        observations = self._observations()
+        mapping = get_pixel_cell_mapping(observations, np.array([47.0]), np.array([8.0, 8.2]))
+        model = xr.DataArray(np.array([[[5.0, 9.0]], [[6.0, 10.0]]]),
+                             coords={"time": pd.date_range("2030-01-01", periods=2, freq="h"),
+                                     "lat": [47.0], "lon": [8.0, 8.2]}, dims=["time", "lat", "lon"])
+
+        # Act
+        at_pixels = get_model_at_pixels(model, mapping)
+
+        # Assert: pixels at lon 8.0 take cell 0, the pixel at lon 8.2 (row 0) cell 1
+        np.testing.assert_array_equal(at_pixels.values[:, 0], [5.0, 6.0])
+        np.testing.assert_array_equal(at_pixels.values[:, 2], [9.0, 10.0])
+
+    def test_valid_pixels_of_observations_are_stacked(self):
+        # Arrange
+        observations = self._observations()
+        mapping = get_pixel_cell_mapping(observations, np.array([47.0]), np.array([8.0, 8.2]))
+
+        # Act
+        stacked = get_valid_pixels(observations, mapping)
+
+        # Assert
+        assert stacked.shape == (2, 5)

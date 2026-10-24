@@ -104,7 +104,7 @@ def main(config: PipelineConfig) -> None:
                     .chunk({"time": BC_SUBDAILY_CHUNKS["time"], "pixel": -1})
                 )
 
-                logging.info(f"  Computing wind power ...")
+                logging.info("  Computing wind power ...")
                 with ProgressBar(dt=60):
                     da_power_valid = compute_wind_power(
                         da_wind_valid,

@@ -26,10 +26,9 @@ import pandas as pd
 import rioxarray as rxr
 import xarray as xr
 from rasterio.enums import Resampling
-from scipy.spatial import cKDTree
 
 from climate_to_nexus.config import PipelineConfig
-from climate_to_nexus.downscaling import drop_feb29
+from climate_to_nexus.downscaling import drop_feb29, get_model_at_pixels, get_pixel_cell_mapping, get_valid_pixels
 from climate_to_nexus.constants import (
     WIND_SPEED_VARIABLE,
     DOWNSCALED_FILE_NAME,
@@ -171,26 +170,9 @@ def main(config: PipelineConfig) -> None:
         wind_obs = xr.open_dataset(wind_historical_nc_path, chunks={"time": 500})
 
         obs_da = drop_feb29(wind_obs[WIND_SPEED_VARIABLE].load())
-        valid_mask = obs_da.notnull().any(dim="time")
-        n_lat, n_lon = len(obs_da.lat), len(obs_da.lon)
-        valid_pixel_indices = np.where(valid_mask.values.ravel())[0]
-        row_idx, col_idx = np.unravel_index(valid_pixel_indices, (n_lat, n_lon))
-
         model_grid = xr.open_dataset(model_target_path)
-        sim_lats_2d, sim_lons_2d = np.meshgrid(model_grid.lat.values, model_grid.lon.values, indexing="ij")
-        sim_coords = np.column_stack([sim_lats_2d.ravel(), sim_lons_2d.ravel()])
-        tree = cKDTree(sim_coords)
-
-        obs_lats_2d, obs_lons_2d = np.meshgrid(obs_da.lat.values, obs_da.lon.values, indexing="ij")
-        obs_coords_valid = np.column_stack([
-            obs_lats_2d.ravel()[valid_pixel_indices],
-            obs_lons_2d.ravel()[valid_pixel_indices],
-        ])
-        _, nn_idx = tree.query(obs_coords_valid, workers=-1)
-
-        obs_valid = (obs_da.stack(pixel=("lat", "lon"))
-                     .isel(pixel=valid_pixel_indices)
-                     .reset_index("pixel"))
+        mapping = get_pixel_cell_mapping(obs_da, model_grid.lat.values, model_grid.lon.values)
+        obs_valid = get_valid_pixels(obs_da, mapping)
 
         for climate_year in climate_years:
             log.info(f"  Year {climate_year}...")
@@ -201,29 +183,17 @@ def main(config: PipelineConfig) -> None:
             # Load corrected and simp for this climate year
             ds_corrected = xr.open_dataset(downscaled_nc)
             corrected_da = ds_corrected[WIND_SPEED_VARIABLE]
-            corrected_valid = (corrected_da.stack(pixel=("lat", "lon"))
-                               .isel(pixel=valid_pixel_indices)
-                               .reset_index("pixel"))
+            corrected_valid = get_valid_pixels(corrected_da, mapping)
 
             wind_targets = xr.open_dataset(
                 os.path.join(wind_historical_nc_dir, MODEL_TARGET_HOURLY_FILE_NAME.format(rcp=rcp))
             )
             simp_raw = wind_targets.sel(time=wind_targets.time.dt.year == climate_year)
-            nn_row, nn_col = np.unravel_index(nn_idx, sim_lats_2d.shape)
-
-            def _remap_to_valid(climate_da: xr.DataArray) -> xr.DataArray:
-                """Remap (time, lat_sim, lon_sim) to (time, pixel) for the valid WindTopo pixels."""
-                raw = climate_da.values[:, nn_row, nn_col]
-                time_coord = climate_da.time.values
-                da = xr.DataArray(raw, coords={"time": time_coord, "pixel": np.arange(len(valid_pixel_indices))},
-                                  dims=["time", "pixel"])
-                return drop_feb29(da)
-
-            simp_valid = _remap_to_valid(simp_raw[WIND_SPEED_VARIABLE])
+            simp_valid = get_model_at_pixels(simp_raw[WIND_SPEED_VARIABLE], mapping)
 
             _save_means_diagnostic(
                 obs_valid, simp_valid, corrected_valid,
-                obs_da, row_idx, col_idx, rcp, climate_year, out_dir,
+                obs_da, mapping.row_idx, mapping.col_idx, rcp, climate_year, out_dir,
             )
 
             _save_annual_mean_diagnostics(downscaled_nc, ref_tif, rcp, climate_year, out_dir)

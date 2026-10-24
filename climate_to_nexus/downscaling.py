@@ -15,6 +15,7 @@ import xarray as xr
 from scipy.spatial import cKDTree
 import pandas as pd
 import os
+from dataclasses import dataclass
 from pathlib import Path
 import logging
 from scipy import interpolate
@@ -35,6 +36,51 @@ def drop_feb29(da: xr.DataArray) -> xr.DataArray:
     """Remove Feb 29 from a DataArray so all years are 365-day (8760-hour)."""
     mask = ~((da.time.dt.month == 2) & (da.time.dt.day == 29))
     return da.sel(time=mask)
+
+
+@dataclass(frozen=True)
+class PixelCellMapping:
+    """Valid WindTopo pixels and the nearest coarse climate model cell of each of them."""
+
+    valid_pixel_indices: np.ndarray   # flat index (lat, lon) of each pixel with at least one observation
+    row_idx: np.ndarray               # its latitude index on the WindTopo grid
+    col_idx: np.ndarray               # its longitude index on the WindTopo grid
+    cell_idx: np.ndarray              # flat index (lat, lon) of its nearest model cell
+    cell_row: np.ndarray              # latitude index of that model cell
+    cell_col: np.ndarray              # longitude index of that model cell
+
+    @property
+    def n_valid(self) -> int:
+        return len(self.valid_pixel_indices)
+
+
+def get_pixel_cell_mapping(obs: xr.DataArray, model_lat: np.ndarray, model_lon: np.ndarray) -> PixelCellMapping:
+    """Return the valid pixels of obs (time, lat, lon) and their nearest model cell (KDTree on lat/lon)."""
+    valid_mask = obs.notnull().any(dim="time")
+    n_lat, n_lon = len(obs.lat), len(obs.lon)
+    valid_pixel_indices = np.where(valid_mask.values.ravel())[0]
+    row_idx, col_idx = np.unravel_index(valid_pixel_indices, (n_lat, n_lon))
+
+    model_lats_2d, model_lons_2d = np.meshgrid(model_lat, model_lon, indexing="ij")
+    tree = cKDTree(np.column_stack([model_lats_2d.ravel(), model_lons_2d.ravel()]))
+    obs_lats_2d, obs_lons_2d = np.meshgrid(obs.lat.values, obs.lon.values, indexing="ij")
+    valid_coords = np.column_stack([obs_lats_2d.ravel()[valid_pixel_indices], obs_lons_2d.ravel()[valid_pixel_indices]])
+    _, cell_idx = tree.query(valid_coords, workers=-1)
+    cell_row, cell_col = np.unravel_index(cell_idx, model_lats_2d.shape)
+    return PixelCellMapping(valid_pixel_indices, row_idx, col_idx, cell_idx, cell_row, cell_col)
+
+
+def get_valid_pixels(da: xr.DataArray, mapping: PixelCellMapping) -> xr.DataArray:
+    """Return da (time, lat, lon) on the WindTopo grid as (time, pixel) for the valid pixels."""
+    return da.stack(pixel=("lat", "lon")).isel(pixel=mapping.valid_pixel_indices).reset_index("pixel")
+
+
+def get_model_at_pixels(model: xr.DataArray, mapping: PixelCellMapping) -> xr.DataArray:
+    """Return model data (time, lat, lon) of the coarse grid at the valid pixels (time, pixel), 29 February removed."""
+    values = model.values[:, mapping.cell_row, mapping.cell_col]
+    da = xr.DataArray(values, coords={"time": model.time.values, "pixel": np.arange(mapping.n_valid)},
+                      dims=["time", "pixel"])
+    return drop_feb29(da)
 
 
 def get_simulated_wind_data(rcp: str, climate_years: list[int], climate_3h_11km_dir: Path) -> xr.DataArray:
@@ -287,49 +333,16 @@ def main(config: PipelineConfig) -> None:
         # Step 1: load obs and compute valid mask first — before touching climate data
         obs_da = drop_feb29(wind_obs[WIND_SPEED_VARIABLE].load())  # load once, reused every year
 
-        valid_mask = obs_da.notnull().any(dim="time")
-        n_valid = int(valid_mask.sum())
-        n_total = valid_mask.size
-        logging.info(f"Valid obs grid points: {n_valid}/{n_total} ({n_valid/n_total*100:.1f}%)")
-
-        n_lat, n_lon = len(obs_da.lat), len(obs_da.lon)
-        valid_pixel_indices = np.where(valid_mask.values.ravel())[0]
-        row_idx, col_idx = np.unravel_index(valid_pixel_indices, (n_lat, n_lon))
-
-        # Step 2: build KDTree only for the valid obs pixels — skips the 93% with no data.
-        # The spatial mapping is time-invariant so we compute it once and reuse it.
+        # The pixel-to-cell mapping does not change with time: computed once per RCP.
         logging.info("Building KDTree spatial remap (valid pixels only)...")
-        sim_lats_2d, sim_lons_2d = np.meshgrid(
-            wind_targets.lat.values, wind_targets.lon.values, indexing="ij"
-        )
-        sim_coords = np.column_stack([sim_lats_2d.ravel(), sim_lons_2d.ravel()])
-        tree = cKDTree(sim_coords)
-
-        obs_lats_2d, obs_lons_2d = np.meshgrid(
-            wind_obs.lat.values, wind_obs.lon.values, indexing="ij"
-        )
-        obs_coords_valid = np.column_stack([
-            obs_lats_2d.ravel()[valid_pixel_indices],
-            obs_lons_2d.ravel()[valid_pixel_indices],
-        ])
-        _, nn_idx = tree.query(obs_coords_valid, workers=-1)  # use all CPU cores
-        nn_row, nn_col = np.unravel_index(nn_idx, sim_lats_2d.shape)
-        logging.info(f"KDTree remap built for {n_valid} valid pixels.")
-
-        def _remap_to_valid(climate_da: xr.DataArray) -> xr.DataArray:
-            """Remap (time, lat_sim, lon_sim) → DataArray (time, pixel) for valid pixels only."""
-            raw = climate_da.values[:, nn_row, nn_col]  # (time, n_valid)
-            time_coord = climate_da.time.values
-            da = xr.DataArray(raw, coords={"time": time_coord, "pixel": np.arange(n_valid)},
-                              dims=["time", "pixel"])
-            return drop_feb29(da)
-
-        obs_valid = (obs_da.stack(pixel=("lat", "lon"))
-                     .isel(pixel=valid_pixel_indices)
-                     .reset_index("pixel"))
+        mapping = get_pixel_cell_mapping(obs_da, wind_targets.lat.values, wind_targets.lon.values)
+        n_lat, n_lon = len(obs_da.lat), len(obs_da.lon)
+        logging.info(f"Valid obs grid points: {mapping.n_valid}/{n_lat * n_lon} "
+                     f"({mapping.n_valid / (n_lat * n_lon) * 100:.1f}%)")
+        obs_valid = get_valid_pixels(obs_da, mapping)
 
         # pooled_percentile_qdm works per coarse cell: keep only the cells that own valid pixels.
-        used_cells, cell_of_pixel = np.unique(nn_idx, return_inverse=True)
+        used_cells, cell_of_pixel = np.unique(mapping.cell_idx, return_inverse=True)
         simh_pooled, simh_years_used = build_pooled_simh(rcp, config.processing.reference_years, climate_3h_11km_dir)
         simh_cells = simh_pooled.values.reshape(len(simh_pooled.time), -1)[:, used_cells]
         logging.info(f"Pooled simh for {rcp}: years {simh_years_used} "
@@ -344,7 +357,7 @@ def main(config: PipelineConfig) -> None:
         for climate_year in climate_years:
             logging.info(f"Processing year {climate_year}...")
             simp_raw = wind_targets.sel(time=wind_targets.time.dt.year == climate_year)
-            simp_valid = _remap_to_valid(simp_raw[WIND_SPEED_VARIABLE])
+            simp_valid = get_model_at_pixels(simp_raw[WIND_SPEED_VARIABLE], mapping)
 
             logging.info("Applying pooled_percentile_qdm...")
             simp_da = drop_feb29(simp_raw[WIND_SPEED_VARIABLE])
@@ -357,7 +370,7 @@ def main(config: PipelineConfig) -> None:
 
             n_time = len(simp_valid.time)
             full_vals = np.full((n_time, n_lat, n_lon), np.nan, dtype=np.float32)
-            full_vals[:, row_idx, col_idx] = wind_corrected_valid.values
+            full_vals[:, mapping.row_idx, mapping.col_idx] = wind_corrected_valid.values
 
             wind_corrected = xr.DataArray(
                 full_vals,
@@ -366,7 +379,7 @@ def main(config: PipelineConfig) -> None:
                 name=WIND_SPEED_VARIABLE
             )
 
-            valid_vals = full_vals[:, row_idx, col_idx]
+            valid_vals = full_vals[:, mapping.row_idx, mapping.col_idx]
             logging.info(f"Bias correction successful! shape={wind_corrected.shape}, "
                   f"range={np.nanmin(valid_vals):.2f}-{np.nanmax(valid_vals):.2f}")
 

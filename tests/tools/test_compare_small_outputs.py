@@ -68,7 +68,7 @@ class TestCompareFolders:
         # Arrange
         self._write_outputs(tmp_path / "reference", 4.7, "2026-10-01")
         self._write_outputs(tmp_path / "new", 9.4, "2026-10-23")
-        (tmp_path / "new" / f"summary_2026-10-23.csv").unlink()
+        (tmp_path / "new" / "summary_2026-10-23.csv").unlink()
 
         # Act
         results = compare_folders(tmp_path / "reference", tmp_path / "new", [], rtol=0.0, variable_renames={})
