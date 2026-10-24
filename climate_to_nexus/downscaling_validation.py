@@ -69,6 +69,7 @@ def _save_means_diagnostic(
     year: int,
     out_dir: str,
 ) -> None:
+    """Write the temporal means of simp, corrected and observed wind per pixel (m/s) as one NetCDF."""
     n_lat, n_lon = len(obs_da.lat), len(obs_da.lon)
     means_grid = np.full((3, n_lat, n_lon), np.nan, dtype=np.float32)
     means_grid[0, row_idx, col_idx] = simp_valid.mean(dim="time").values
@@ -104,6 +105,7 @@ def _save_annual_mean_diagnostics(
     year: int,
     out_dir: str,
 ) -> None:
+    """Write the annual mean of a downscaled year as TIF (also on the WindTopo grid), its statistics and a histogram."""
     log.info(f"[{rcp} {year}] Computing annual mean diagnostics...")
     ds = xr.open_dataset(downscaled_nc_path)
     da = ds[WIND_SPEED_VARIABLE]
@@ -226,7 +228,8 @@ def main(config: PipelineConfig) -> None:
             simp_raw = wind_targets.sel(time=wind_targets.time.dt.year == climate_year)
             nn_row, nn_col = np.unravel_index(nn_idx, sim_lats_2d.shape)
 
-            def _remap_to_valid(climate_da):
+            def _remap_to_valid(climate_da: xr.DataArray) -> xr.DataArray:
+                """Remap (time, lat_sim, lon_sim) to (time, pixel) for the valid WindTopo pixels."""
                 raw = climate_da.values[:, nn_row, nn_col]
                 time_coord = climate_da.time.values
                 da = xr.DataArray(raw, coords={"time": time_coord, "pixel": np.arange(len(valid_pixel_indices))},

@@ -91,7 +91,7 @@ class WindTurbinePlacement:
         >>> WindTurbinePlacement(config).process()
     """
 
-    def __init__(self, config: PipelineConfig):
+    def __init__(self, config: PipelineConfig) -> None:
         self.config = config
         self.gdf_municipalities: Optional[gpd.GeoDataFrame] = None
         self.wind_raster: Optional[xr.DataArray] = None
@@ -163,17 +163,20 @@ class WindTurbinePlacement:
     # =========================================================================
 
     def _create_output_directories(self, rcp: str) -> None:
+        """Create the GeoJSON and validation subfolders of one RCP (or "combined")."""
         paths = self.config.paths
         (paths.turbine_placement_geojson_dir / rcp).mkdir(parents=True, exist_ok=True)
         (paths.turbine_placement_validation_dir / rcp).mkdir(parents=True, exist_ok=True)
         logging.info(f"Output directories ready for {rcp}")
  
     def _load_municipalities(self) -> None:
+        """Read the municipality shapefile into self.gdf_municipalities."""
         gdf_path = self.config.paths.municipalities_shp
         self.gdf_municipalities = gpd.read_file(gdf_path)
         logging.info(f"Loaded {len(self.gdf_municipalities)} municipalities")
 
     def _validate_mask_configuration(self) -> None:
+        """Raise if placement_masks_dir is missing or holds no mask TIF."""
         placement_masks_dir = self.config.paths.placement_masks_dir
         folder_path = Path(placement_masks_dir)
         if not folder_path.exists():
@@ -484,6 +487,7 @@ class WindTurbinePlacement:
     def _place_and_report(
         self, grid_cells: np.ndarray, cf_values: np.ndarray, mask_name: str
     ) -> List[Tuple[float, float, float]]:
+        """Place turbines on the candidate cells (lon/lat) and return them as (lon, lat, cf); logs the energy."""
         # grid_cells are lon/lat (EPSG:4326 degrees) — project to EPSG:2056 so
         # KDTree distances are in metres and distance_threshold_m is meaningful
         to_2056 = Transformer.from_crs("EPSG:4326", "EPSG:2056", always_xy=True)
@@ -509,6 +513,7 @@ class WindTurbinePlacement:
     def _build_placement_gdf(
         self, placed: List[Tuple[float, float, float]]
     ) -> gpd.GeoDataFrame:
+        """Return the placed turbines as points with their mean CF (column cf_value)."""
         return gpd.GeoDataFrame(
             {"cf_value": [cf for _, _, cf in placed]},
             geometry=[Point(x, y) for x, y, _ in placed],
@@ -558,12 +563,14 @@ class WindTurbinePlacement:
     def _save_geojson(
         self, mask_name: str, rcp: str, gdf_placed: gpd.GeoDataFrame
     ) -> None:
+        """Write the turbines of one mask to turbine_placement_{mask_name}.geojson in the subfolder rcp."""
         out_dir = os.path.join(self.config.paths.turbine_placement_geojson_dir, rcp)
         path = os.path.join(out_dir, TURBINE_PLACEMENT_FILE_NAME.format(mask_name=mask_name))
         gdf_placed.to_file(path, driver="GeoJSON")
         logging.info(f"Saved GeoJSON: {path}")
 
     def _save_combined_validation(self, rcp: str) -> None:
+        """Write the per-municipality and per-CF-range summary of all masks to one Excel file."""
         if not self.all_summaries:
             return
         df = pd.concat(self.all_summaries, ignore_index=True)

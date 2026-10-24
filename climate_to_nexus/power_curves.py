@@ -69,7 +69,11 @@ def cubic_spline_interpol(power: pd.DataFrame) -> pd.DataFrame:
     return power
 
 
-def get_turbine_data():
+def get_turbine_data() -> pd.DataFrame:
+    """Return windpowerlib's local turbine library with power curves; downloads it if it is missing.
+
+    Used only by modules/test_files/export_power_curve.py; the pipeline reads read_power_curve().
+    """
     windpowerlib_path = Path(windpowerlib.__file__).parent
     turbine_data_path = windpowerlib_path / "oedb"
     if turbine_data_path.exists():
@@ -276,10 +280,12 @@ def compute_wind_power(
     Uses xarray.map_blocks for high-performance Dask execution.
     """
     def blockwise_lookup(ws_block: np.ndarray) -> np.ndarray:
+        """Capacity factor of one block of wind speeds."""
         return get_capacity_factor(ws_block, power_curve, step)
 
     # Wrap the blockwise function to make it xarray-compatible
     def xr_blockwise_lookup(ws_block: xr.DataArray) -> xr.DataArray:
+        """blockwise_lookup applied to one Dask block of a DataArray."""
         result = xr.apply_ufunc(
             blockwise_lookup,
             ws_block,

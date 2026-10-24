@@ -23,6 +23,7 @@ Configuration: passed in by run_pipeline.py (modules_playlist/run_pipeline.toml)
 
 import logging
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -50,18 +51,33 @@ DEFAULT_END_YEAR_SPAN   = 9
 # Cost helpers  (identical to s2z_BIO2NexusE wind_node_nc_to_nexuse.py)
 # =============================================================================
 
-def _read_cost_data(cost_data_dir: Path) -> tuple:
-    df_inv = pd.read_csv(cost_data_dir / "investment_costs.csv")
-    df_ann = pd.read_csv(cost_data_dir / "annualization_parameters.csv")
-    df_fom = pd.read_csv(cost_data_dir / "FOM_costs.csv")
+@dataclass(frozen=True)
+class CostTables:
+    """The nexus-e cost tables of one cost data folder."""
+
+    investment: pd.DataFrame        # investment_costs.csv
+    annualization: pd.DataFrame     # annualization_parameters.csv (WACC, lifetime)
+    fixed_om: pd.DataFrame          # FOM_costs.csv
+    currency_conversion: dict[tuple[str, str], float]   # (from, to) -> factor
+
+
+def _read_cost_data(cost_data_dir: Path) -> CostTables:
+    """Read the four cost tables of the nexus-e cost data folder."""
     df_conv = pd.read_csv(cost_data_dir / "currency_conversion.csv")
-    currency_conversion = {
-        (r["From"], r["To"]): r["ConversionFactor"] for _, r in df_conv.iterrows()
-    }
-    return df_inv, df_ann, df_fom, currency_conversion
+    return CostTables(
+        investment=pd.read_csv(cost_data_dir / "investment_costs.csv"),
+        annualization=pd.read_csv(cost_data_dir / "annualization_parameters.csv"),
+        fixed_om=pd.read_csv(cost_data_dir / "FOM_costs.csv"),
+        currency_conversion={(r["From"], r["To"]): r["ConversionFactor"] for _, r in df_conv.iterrows()},
+    )
 
 
-def _calculate_annualized_costs(df_inv, df_ann, currency_conversion) -> pd.DataFrame:
+def _calculate_annualized_costs(df_inv: pd.DataFrame, df_ann: pd.DataFrame,
+                                currency_conversion: dict[tuple[str, str], float]) -> pd.DataFrame:
+    """Return the investment cost rows with the cost in EUR and the annualised cost (EUR/kW/yr).
+
+    The annuity factor is WACC (1 + WACC)^lifetime / ((1 + WACC)^lifetime - 1).
+    """
     df = df_inv.merge(df_ann, on="Technology", how="left")
 
     missing = df["WACC"].isna() | df["Lifetime"].isna()
@@ -89,13 +105,16 @@ def _calculate_annualized_costs(df_inv, df_ann, currency_conversion) -> pd.DataF
 
 def _build_year_config(
     cost_data_dir: Path,
-    nexus_years: tuple,
+    nexus_years: tuple[int, ...],
     scenario: str,
     technology: str = COST_TECHNOLOGY,
     size: str = COST_SIZE,
-    ic_lookup: str = None,
-) -> dict:
-    df_inv, df_ann, df_fom, currency_conversion = _read_cost_data(cost_data_dir)
+    ic_lookup: str | None = None,
+) -> dict[int, dict[str, float | str]]:
+    """Return per Nexus-E year the gens.csv cost columns: FOM and annualised investment (EUR/MW/yr), lifetime."""
+    cost_tables = _read_cost_data(cost_data_dir)
+    df_inv, df_ann, df_fom = cost_tables.investment, cost_tables.annualization, cost_tables.fixed_om
+    currency_conversion = cost_tables.currency_conversion
 
     df_inv = df_inv[
         (df_inv["Technology"] == technology) & (df_inv["Variant"] == scenario)
@@ -334,7 +353,8 @@ def generate_new_gens_rows(
 # Year helpers
 # =============================================================================
 
-def _build_year_pairs(nexus_years: list, end_years: dict) -> list:
+def _build_year_pairs(nexus_years: list[int], end_years: dict[str | int, int]) -> list[tuple[int, int]]:
+    """Return (start year, end year) per Nexus-E year; the end year defaults to start + DEFAULT_END_YEAR_SPAN."""
     pairs = []
     for nexus_year in sorted(set(nexus_years)):
         end = end_years.get(str(nexus_year), end_years.get(nexus_year, nexus_year + DEFAULT_END_YEAR_SPAN))

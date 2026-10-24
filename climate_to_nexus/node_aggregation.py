@@ -118,7 +118,7 @@ class NodeDictClimate:
         >>> NodeDictClimate(config, find_voronoi_shapefile(config)).process()
     """
 
-    def __init__(self, config: PipelineConfig, voronoi_shp: Path):
+    def __init__(self, config: PipelineConfig, voronoi_shp: Path) -> None:
         self.config = config
         self.voronoi_shp = voronoi_shp
 

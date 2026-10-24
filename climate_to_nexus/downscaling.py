@@ -3,6 +3,7 @@ import xarray as xr
 from scipy.spatial import cKDTree
 import pandas as pd
 import os
+from pathlib import Path
 import logging
 from scipy import interpolate
 
@@ -24,7 +25,7 @@ def drop_feb29(da: xr.DataArray) -> xr.DataArray:
     return da.sel(time=mask)
 
 
-def get_simulated_wind_data(rcp, climate_years, climate_3h_11km_dir):
+def get_simulated_wind_data(rcp: str, climate_years: list[int], climate_3h_11km_dir: Path) -> xr.DataArray:
     """Return the 3-hourly wind100m of the climate model for the given years of one RCP, concatenated."""
     # Load datasets
     file_100 = os.path.join(climate_3h_11km_dir, CLIMATE_3H_FILE_NAME.format(rcp=rcp))
@@ -44,13 +45,14 @@ def get_simulated_wind_data(rcp, climate_years, climate_3h_11km_dir):
     return wind100m_target
 
 
-def interpolate_to_hourly(data_3h, year):
+def interpolate_to_hourly(data_3h: xr.DataArray, year: int) -> xr.DataArray:
     """
     Interpolate 3-hourly wind speeds (time, lat, lon) to hourly with a cubic spline; negative results are set to 0.
     """
     target_time = pd.date_range(f"{year}-01-01", f"{year}-12-31T23:00", freq="h")
 
-    def to_doy_hour(time_vals):
+    def to_doy_hour(time_vals: np.ndarray) -> pd.Index:
+        """Return the time as hours counted from the start of the day of year (day of year x 24 + hour)."""
         times = pd.to_datetime(time_vals)
         return times.dayofyear * 24 + times.hour + times.minute / 60
 
@@ -89,7 +91,7 @@ def interpolate_to_hourly(data_3h, year):
     return interpolated_da
 
 
-def build_pooled_simh(rcp, simh_years, climate_3h_11km_dir):
+def build_pooled_simh(rcp: str, simh_years: list[int], climate_3h_11km_dir: Path) -> tuple[xr.DataArray, list[int]]:
     """
     Load all available years in [simh_years[0], simh_years[1]] from one RCP file,
     interpolate each year to hourly and concatenate them (Feb 29 removed).
@@ -114,8 +116,9 @@ def build_pooled_simh(rcp, simh_years, climate_3h_11km_dir):
     return drop_feb29(xr.concat(hourly, dim="time")), years
 
 
-def apply_pooled_percentile_qdm(obs_px, simh_cells, simp_cells, cell_of_pixel, n_percentiles=99,
-                                max_scaling_factor=10.0, block_size=5000):
+def apply_pooled_percentile_qdm(obs_px: np.ndarray, simh_cells: np.ndarray, simp_cells: np.ndarray,
+                                cell_of_pixel: np.ndarray, n_percentiles: int = 99,
+                                max_scaling_factor: float = 10.0, block_size: int = 5000) -> np.ndarray:
     """
     Multiplicative quantile delta mapping on probability percentiles, with a
     multi-year model reference and constant correction beyond the outer percentiles.
@@ -301,7 +304,7 @@ def main(config: PipelineConfig) -> None:
         nn_row, nn_col = np.unravel_index(nn_idx, sim_lats_2d.shape)
         logging.info(f"KDTree remap built for {n_valid} valid pixels.")
 
-        def _remap_to_valid(climate_da):
+        def _remap_to_valid(climate_da: xr.DataArray) -> xr.DataArray:
             """Remap (time, lat_sim, lon_sim) → DataArray (time, pixel) for valid pixels only."""
             raw = climate_da.values[:, nn_row, nn_col]  # (time, n_valid)
             time_coord = climate_da.time.values

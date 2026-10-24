@@ -100,19 +100,23 @@ class PipelineConfig:
 
     @property
     def strgrid_year(self) -> str:
+        """Year of the strgrid version, e.g. "2040"."""
         return self.processing.strgrid.removeprefix("strgrid")
 
     @property
     def strgrid_folder(self) -> Path:
+        """Folder of the strgrid version below strgrid_dir."""
         # The folders on disk are spelt "strgird"; see REFACTOR_PLAN.md D6.
         return self.paths.strgrid_dir / f"strgird{self.strgrid_year}"
 
     @property
     def node_codes_file(self) -> Path:
+        """nodeCodes Excel file of the strgrid version."""
         return self.strgrid_folder / f"nodeCodes_strgrid{self.strgrid_year}.xlsx"
 
     @property
     def voronoi_shp_dir(self) -> Path:
+        """Folder with the Voronoi shapefile of the strgrid nodes."""
         return self.strgrid_folder / f"strgird{self.strgrid_year}_shp"
 
     @property
@@ -127,10 +131,12 @@ class PipelineConfig:
 
     @property
     def node_nc_validation_output_dir(self) -> Path:
+        """Stage 4 summary Excel, one subfolder per strgrid."""
         return self.paths.node_nc_validation_dir / self.processing.strgrid
 
     @property
     def nexuse_csv_output_dir(self) -> Path:
+        """Stage 5 profiles.csv and gens.csv, one subfolder per strgrid."""
         return self.paths.nexuse_csv_dir / self.processing.strgrid
 
     def get_year_map(self, rcp: str) -> dict[int, int]:
@@ -156,6 +162,7 @@ def _get_section(section_name: str, values: dict[str, Any], settings_class: type
 
 
 def _get_year_tables(values: dict[str, dict[str, int]]) -> dict[str, dict[int, int]]:
+    """Return the TOML year tables with integer keys: {rcp: {nexus_year: climate_year}}."""
     return {rcp: {int(nexus_year): int(climate_year) for nexus_year, climate_year in years.items()}
             for rcp, years in values.items()}
 
