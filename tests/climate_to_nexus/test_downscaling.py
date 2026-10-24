@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-from climate_to_nexus.constants import CLIMATE_3H_FILE_NAME
+from climate_to_nexus.constants import CLIMATE_3H_FILE_NAME, WIND_SPEED_VARIABLE
 from climate_to_nexus.downscaling import (
     drop_feb29,
     apply_pooled_percentile_qdm,
@@ -12,6 +12,7 @@ from climate_to_nexus.downscaling import (
     get_simulated_wind_data,
     get_valid_pixels,
     interpolate_to_hourly,
+    write_downscaled_year,
 )
 
 
@@ -218,3 +219,19 @@ class TestPixelCellMapping:
 
         # Assert
         assert stacked.shape == (2, 5)
+
+    def test_downscaled_year_is_written_on_the_full_grid_with_nan_outside_valid_pixels(self, tmp_path):
+        # Arrange: 5 valid pixels, corrected wind 1..5 m/s in both hours
+        observations = self._observations()
+        mapping = get_pixel_cell_mapping(observations, np.array([47.0]), np.array([8.0, 8.2]))
+        corrected = np.tile(np.arange(1.0, 6.0, dtype=np.float32), (2, 1))
+        out_path = tmp_path / "downscaled.nc"
+
+        # Act
+        write_downscaled_year(corrected, observations.time, observations, mapping, str(out_path))
+
+        # Assert
+        with xr.open_dataset(out_path) as ds:
+            written = ds[WIND_SPEED_VARIABLE].values
+        assert written.shape == (2, 2, 3)
+        np.testing.assert_array_equal(written[0].ravel(), [1.0, 2.0, 3.0, 4.0, 5.0, np.nan])
