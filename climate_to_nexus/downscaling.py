@@ -1,3 +1,15 @@
+"""
+Stage 1: bias correction of the climate model wind speeds with pooled percentile QDM.
+
+Author: Jasmine Garland (integrated and changed by Jara Spaete)
+
+Terms (cmethods convention): obs = WindTopo observations, simh = model reference period
+(the years reference_years of the same RCP, pooled), simp = model target year. The 3-hourly
+model data are interpolated to hourly, corrected per pixel against the observations and written
+as one NetCDF per RCP and climate year (wind_speed_100m, m/s). The other methods compared before
+are in experiments/downscaling_methods.py.
+"""
+
 import numpy as np
 import xarray as xr
 from scipy.spatial import cKDTree

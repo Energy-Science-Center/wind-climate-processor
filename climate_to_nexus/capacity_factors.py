@@ -1,3 +1,13 @@
+"""
+Stage 2: hourly capacity factors from the downscaled wind speeds.
+
+Author: Yann Yasser Haddad (integrated by Jara Spaete)
+
+Applies the smoothed power curve of turbine_type to every hour and pixel and writes one NetCDF per
+RCP and climate year (capacity_factor, 0-1) to wind_capacity_factor_dir/temp. Stages 3 and 4 read
+them with read_capacity_factors.
+"""
+
 import logging
 import time
 

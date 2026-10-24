@@ -1,36 +1,14 @@
 """
-Module: wind_turbine_placement_climate
+Stage 3: turbine placement on the placement masks.
+
 Author: Jara Spaete
-Created: 2026-03-12
 
-Description:
-Places wind turbines on combined land-use masks using per-RCP climate mean CF TIFs.
-
-Follows the same class-based structure as wind_turbine_placement_v2 in s2z_BIO2NexusE.
-
-Key differences from s2z_BIO2NexusE:
-- CF raster is derived from climate capacity factor NC datasets (one mean TIF per RCP),
-  not the historic WIND-TOPO TIF.
-- Switzerland crop extent is determined from the WindTopo mask TIF bounds
-  (no hardcoded bounding box).
-- No public acceptance overlay.
-- Processes all RCP scenarios defined in config.
-- Masks are loaded from s2z_BIO2NexusE combined_masks folder.
-
-Data flow (per RCP):
-1. Derive Switzerland bounding box from WindTopo mask TIF.
-2. Load capacity factor NC (zarr fallback), crop to CH extent, compute
-   temporal mean CF, save as GeoTIFF (skipped if TIF already exists).
-3. Reproject mean CF TIF to EPSG:2056.
-4. For each mask .tif in placement_masks_dir:
-   a. Align mask to CF raster grid.
-   b. Filter cells by CF threshold.
-   c. Greedy turbine placement (KDTree, min distance).
-   d. Spatial-join to municipalities.
-   e. Save GeoJSON + per-mask validation Excel.
-5. Save combined validation Excel for the RCP.
-
-Configuration: modules_playlist/wind_turbine_placement.toml
+Per RCP, the temporal mean capacity factor is written as a GeoTIFF and resampled to the grid of the
+placement masks; the RCPs are then averaged, so the turbines are placed once for all scenarios.
+Per mask, cells inside the mask and the WindTopo extent with a mean CF of at least
+placement_cf_threshold are taken in order of decreasing CF; a turbine is accepted if it is at least
+placement_min_distance_m from every placed turbine. Writes combined/turbine_placement_{mask}.geojson
+and a validation Excel per municipality.
 """
 
 import logging

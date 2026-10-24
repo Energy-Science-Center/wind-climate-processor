@@ -1,34 +1,17 @@
 """
-validate_downscaling.py
+Stage 1.1 (optional): diagnostics of the downscaled wind speeds.
+
 Author: Jara Spaete
 
-Standalone validation script for Stage 1 (wind bias correction) outputs.
-Run after wind_bias_correction.py to inspect correction quality.
+Per RCP and climate year, writes to downscaling_validation_dir:
+  wind_means_diagnostic_{rcp}_{climate_year}.nc
+      temporal means of simp, corrected and observed wind per pixel (m/s)
+  wind_speed_100m_downscaled_{rcp}_{climate_year}_annual_mean.tif and ..._resampled.tif
+      annual mean at ~265 m, and resampled to the WindTopo grid
+  ..._annual_mean_stats.csv and ..._annual_mean_distribution.png
+      mean, std, min, max over the valid pixels and their histogram
 
-Outputs written to: data/2_intermediate_files/wind/downscaling_validation/
-
-Diagnostics produced:
-  wind_means_diagnostic_{rcp}_{year}.nc
-      Temporal means of simp / bias-corrected / obs for each pixel.
-
-  wind_speed_100m_downscaled_{rcp}_{year}_annual_mean.tif
-      Annual mean of the bias-corrected output at 265 m resolution.
-
-  wind_speed_100m_downscaled_{rcp}_{year}_annual_mean_resampled.tif
-      Annual mean resampled to the WindTopo reference grid.
-
-  wind_speed_100m_downscaled_{rcp}_{year}_annual_mean_stats.csv
-      Summary statistics (mean, std, min, max) over valid pixels.
-
-  wind_speed_100m_downscaled_{rcp}_{year}_annual_mean_distribution.png
-      Histogram of annual mean wind speed over valid pixels.
-
-Usage:
-    python validate_downscaling.py
-
-Or toggle via run_pipeline.toml:
-    [run]
-    validate_downscaling = true
+Switched on with downscaling_validation = true in [run].
 """
 
 import logging

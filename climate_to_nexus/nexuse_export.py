@@ -1,24 +1,14 @@
 """
-Module: export_nexuse_files_climate
+Stage 5: Nexus-E profiles.csv and gens.csv from the node NetCDFs.
+
 Author: Jara Spaete
-Created: 2026-03-12
-
-Description:
-Exports node-level NetCDF files to Nexus-E profiles.csv and gens.csv.
-
-Follows the same structure as wind_node_nc_to_nexuse.py in s2z_BIO2NexusE.
 
 For each node_profiles_*.nc file of the configured strgrid:
-- Years are read from the year coordinate (one file holds all Nexus-E years).
-- hourly_profile (dims: node × year × time × bin) is scaled by installed capacity P
-  to produce 8760-hour MWh profiles.
-- Generator metadata rows are created from the node-info lookup and cost tables.
-- Outputs are written to output_dir/{nc_stem}/profiles.csv + gens.csv.
-
-Cost data (investment + FOM) is read from CSV files in costs.data_dir
-and annualized using WACC and lifetime parameters (same as BIO2NexusE).
-
-Configuration: passed in by run_pipeline.py (modules_playlist/run_pipeline.toml)
+- every (node, bin) with installed capacity and every Nexus-E year gives one profile row: the hourly
+  capacity factor times the capacity, in MWh, 8760 hours;
+- every profile gives one generator row with node metadata (nodeCodes file), annualised investment
+  and fixed O&M costs from the nexus-e cost data (WACC, lifetime) and the template columns;
+- both are written to {mask}_{rcp}/profiles.csv and gens.csv in the database column format.
 """
 
 import logging

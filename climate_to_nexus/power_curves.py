@@ -1,3 +1,9 @@
+"""
+Turbine power curves and the wind speed to capacity factor lookup.
+
+Author: Yann Yasser Haddad (integrated by Jara Spaete)
+"""
+
 from pathlib import Path
 import numpy as np
 import pandas as pd

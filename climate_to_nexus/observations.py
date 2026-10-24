@@ -1,23 +1,13 @@
 """
-windtopo_nc_mean.py
+Stage 0: WindTopo observations as one NetCDF.
+
 Author: Jara Spaete
 
-Purpose:
-    Convert WindTopo 6-band GeoTIFF files to a NetCDF file and compute
-    the temporal mean as a GeoTIFF.  Used to verify whether the spatial
-    shift in the existing WindTopo NC originates from the TIF → NC step.
-
-Modes (controlled by [processing].full_year in the TOML):
-    full_year = true  → all TIFs concatenated into one NC, mean over all time steps
-    full_year = false → first TIF only (~6 h), for a quick shift check
-
-Pipeline:
-    1. Collect TIF files (1 or all, depending on test mode).
-    2. Reproject each to EPSG:4326, assign timestamps, concatenate.
-    3. Save concatenated DataArray as NetCDF.
-    4. Re-open NC, compute temporal mean, save as GeoTIFF.
-
-Configuration: modules_playlist/windtopo_nc.toml
+Reads the WindTopo GeoTIFFs (6 hourly bands each, ~265 m), reprojects them to EPSG:4326,
+concatenates them along time and writes WindTopo_windspeed_100m_res5x.nc (variable
+wind_speed_100m, m/s), the observational reference of Stage 1. A temporal mean GeoTIFF is
+written for visual checks only. With windtopo_full_year = false only the first TIF (6 hours)
+is read and the files get the suffix _test. Skipped if the NetCDF exists with the same settings.
 """
 
 import logging

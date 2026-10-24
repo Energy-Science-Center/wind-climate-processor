@@ -1,38 +1,16 @@
 """
-Module: wind_node_nc_climate
+Stage 4: node profiles per (node, CF bin) from the placed turbines.
+
 Author: Jara Spaete
-Created: 2026-03-12
 
-Description:
-Creates node-level wind energy NetCDF files from climate scenario CF time series.
-
-Follows the same class-based structure as wind_node_nc in s2z_BIO2NexusE.
-
-Key differences from s2z_BIO2NexusE:
-- Profile source: climate capacity factor NC datasets (per RCP/year), not municipality WIND-TOPO NetCDF.
-- Profile assignment: nearest CF grid cell per turbine location (KDTree on lat/lon).
-- Year handling: year_map (defined in wind_node_nc.toml) maps Nexus-E scenario years → available source years.
-- No CF-profile matching step: actual climate time series are used directly.
-
-Year mapping (climate_year → nexus_year) — configured in wind_node_nc.toml [year_map]:
-    rcp26: {2030: 2030,  2039: 2040,  2050: 2050}
-    rcp85: {2030: 2030,  2042: 2040,  2048: 2050}
-
-Data flow (per RCP, per placement GeoJSON):
-1. Load capacity factor NC lazily, crop to Switzerland (WindTopo NC bounds), apply coord shift if configured.
-2. Compute annual mean CF over all available time → used for CF-bin assignment.
-3. Build KDTree from flattened CF grid lat/lon.
-4. For each turbine: find nearest CF grid cell → store cell index + mean CF.
-5. Assign CF bin (cat1–cat5) based on annual mean CF.
-6. For each year pair (climate_year, nexus_year) in year_map[rcp]:
-   a. Select year slice, strip leap day if present → 8760h profiles.
-   b. Extract profiles for all unique cells at once, distribute to turbines.
-   c. Group by (node_id, cf_bin), compute mean profile per group.
-7. After all years: save NetCDF node_profiles_{mask_name}_{rcp}.nc
-   (dims: node, year, time, bin) and the same data as CSV node_profiles_{mask_name}_{rcp}.csv.
-8. Optionally create an Excel summary across all output NC files.
-
-Configuration: modules_playlist/wind_node_nc.toml
+Per RCP and placement mask:
+1. Load the hourly capacity factors lazily and crop them to Switzerland (WindTopo extent).
+2. Match each turbine to the nearest CF grid cell (KDTree on the grid of the mean CF TIF, which must
+   equal the CF NetCDF grid) and assign its CF bin (cat1-cat5) from the mean CF of that RCP.
+3. For each Nexus-E year of year_map, take the hourly profile of its climate year (29 February
+   removed, 8760 h) and average it per (node, CF bin); sum the installed capacity (MW).
+4. Write node_profiles_{mask}_{rcp}.nc (dims node, year, time, bin) and the same data as CSV.
+Finally an Excel summary of all node files is written.
 """
 
 import os
