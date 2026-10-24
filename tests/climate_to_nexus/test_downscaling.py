@@ -5,7 +5,7 @@ import xarray as xr
 
 from climate_to_nexus.constants import CLIMATE_3H_FILE_NAME
 from climate_to_nexus.downscaling import (
-    _drop_feb29,
+    drop_feb29,
     apply_pooled_percentile_qdm,
     get_simulated_wind_data,
     interpolate_to_hourly,
@@ -23,7 +23,7 @@ class TestDropFeb29:
         hourly = _hourly_series(2016)
 
         # Act
-        result = _drop_feb29(hourly)
+        result = drop_feb29(hourly)
 
         # Assert
         assert len(result) == 8760
@@ -34,7 +34,7 @@ class TestDropFeb29:
         hourly = _hourly_series(2030)
 
         # Act
-        result = _drop_feb29(hourly)
+        result = drop_feb29(hourly)
 
         # Assert
         assert len(result) == 8760

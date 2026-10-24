@@ -46,6 +46,7 @@ from rasterio.enums import Resampling
 from scipy.spatial import cKDTree
 
 from climate_to_nexus.config import PipelineConfig
+from climate_to_nexus.downscaling import drop_feb29
 from climate_to_nexus.constants import (
     WIND_SPEED_VARIABLE,
     DOWNSCALED_FILE_NAME,
@@ -184,11 +185,7 @@ def main(config: PipelineConfig) -> None:
         # Load obs and build spatial index — needed for means diagnostic
         wind_obs = xr.open_dataset(wind_historical_nc_path, chunks={"time": 500})
 
-        def _drop_feb29(da):
-            mask = ~((da.time.dt.month == 2) & (da.time.dt.day == 29))
-            return da.sel(time=mask)
-
-        obs_da = _drop_feb29(wind_obs[WIND_SPEED_VARIABLE].load())
+        obs_da = drop_feb29(wind_obs[WIND_SPEED_VARIABLE].load())
         valid_mask = obs_da.notnull().any(dim="time")
         n_lat, n_lon = len(obs_da.lat), len(obs_da.lon)
         valid_pixel_indices = np.where(valid_mask.values.ravel())[0]
@@ -234,7 +231,7 @@ def main(config: PipelineConfig) -> None:
                 time_coord = climate_da.time.values
                 da = xr.DataArray(raw, coords={"time": time_coord, "pixel": np.arange(len(valid_pixel_indices))},
                                   dims=["time", "pixel"])
-                return _drop_feb29(da)
+                return drop_feb29(da)
 
             simp_valid = _remap_to_valid(simp_raw[WIND_SPEED_VARIABLE])
 

@@ -39,7 +39,7 @@ from scipy.spatial import cKDTree
 import tomllib
 
 from climate_to_nexus.downscaling import (
-    _drop_feb29,
+    drop_feb29,
     apply_pooled_percentile_qdm,
     build_pooled_simh,
     interpolate_to_hourly,
@@ -89,7 +89,7 @@ def _load_obs_region(obs_nc_path, lat_range, lon_range):
             lat=slice(i_lat.min(), i_lat.max() + 1),
             lon=slice(i_lon.min(), i_lon.max() + 1),
         ).astype(np.float32).load()
-    da = _drop_feb29(da)
+    da = drop_feb29(da)
     valid = da.notnull().any(dim="time").values
     rows, cols = np.where(valid)
     obs_px = da.values[:, rows, cols]
@@ -98,7 +98,7 @@ def _load_obs_region(obs_nc_path, lat_range, lon_range):
 
 def _hourly_year(wind_3h, year):
     """One model year → hourly (time, lat, lon) without Feb 29."""
-    return _drop_feb29(interpolate_to_hourly(wind_3h.sel(time=wind_3h.time.dt.year == year).load(), year))
+    return drop_feb29(interpolate_to_hourly(wind_3h.sel(time=wind_3h.time.dt.year == year).load(), year))
 
 
 def _to_cells(da_hourly, used_cells):

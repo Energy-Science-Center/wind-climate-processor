@@ -18,7 +18,7 @@ from climate_to_nexus.constants import (
 
 
 
-def _drop_feb29(da: xr.DataArray) -> xr.DataArray:
+def drop_feb29(da: xr.DataArray) -> xr.DataArray:
     """Remove Feb 29 from a DataArray so all years are 365-day (8760-hour)."""
     mask = ~((da.time.dt.month == 2) & (da.time.dt.day == 29))
     return da.sel(time=mask)
@@ -111,7 +111,7 @@ def build_pooled_simh(rcp, simh_years, climate_3h_11km_dir):
             interpolate_to_hourly(wind.sel(time=wind.time.dt.year == y).load(), y)
             for y in years
         ]
-    return _drop_feb29(xr.concat(hourly, dim="time")), years
+    return drop_feb29(xr.concat(hourly, dim="time")), years
 
 
 def apply_pooled_percentile_qdm(obs_px, simh_cells, simp_cells, cell_of_pixel, n_percentiles=99,
@@ -270,7 +270,7 @@ def main(config: PipelineConfig) -> None:
             )
 
         # Step 1: load obs and compute valid mask first — before touching climate data
-        obs_da = _drop_feb29(wind_obs[WIND_SPEED_VARIABLE].load())  # load once, reused every year
+        obs_da = drop_feb29(wind_obs[WIND_SPEED_VARIABLE].load())  # load once, reused every year
 
         valid_mask = obs_da.notnull().any(dim="time")
         n_valid = int(valid_mask.sum())
@@ -307,7 +307,7 @@ def main(config: PipelineConfig) -> None:
             time_coord = climate_da.time.values
             da = xr.DataArray(raw, coords={"time": time_coord, "pixel": np.arange(n_valid)},
                               dims=["time", "pixel"])
-            return _drop_feb29(da)
+            return drop_feb29(da)
 
         obs_valid = (obs_da.stack(pixel=("lat", "lon"))
                      .isel(pixel=valid_pixel_indices)
@@ -332,7 +332,7 @@ def main(config: PipelineConfig) -> None:
             simp_valid = _remap_to_valid(simp_raw[WIND_SPEED_VARIABLE])
 
             logging.info("Applying pooled_percentile_qdm...")
-            simp_da = _drop_feb29(simp_raw[WIND_SPEED_VARIABLE])
+            simp_da = drop_feb29(simp_raw[WIND_SPEED_VARIABLE])
             simp_cells = simp_da.values.reshape(len(simp_da.time), -1)[:, used_cells]
             corrected = apply_pooled_percentile_qdm(
                 obs_px=obs_valid.values, simh_cells=simh_cells, simp_cells=simp_cells,
