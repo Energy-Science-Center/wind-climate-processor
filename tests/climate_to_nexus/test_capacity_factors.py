@@ -5,9 +5,13 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-from climate_to_nexus.capacity_factors import get_nc_encoding, read_capacity_factors
+from climate_to_nexus.capacity_factors import get_nc_encoding, read_capacity_factors, write_capacity_factor_year
 from climate_to_nexus.config import get_config
-from climate_to_nexus.constants import CAPACITY_FACTOR_VARIABLE, CAPACITY_FACTOR_YEAR_FILE_NAME
+from climate_to_nexus.constants import (
+    CAPACITY_FACTOR_VARIABLE,
+    CAPACITY_FACTOR_YEAR_FILE_NAME,
+    WIND_SPEED_VARIABLE,
+)
 from tests.climate_to_nexus.test_config import PLAYLIST
 
 
@@ -75,3 +79,25 @@ class TestReadCapacityFactors:
         # Act & Assert
         with pytest.raises(ValueError):
             read_capacity_factors(config, "rcp26")
+
+
+class TestWriteCapacityFactorYear:
+    def test_power_curve_is_applied_per_pixel_and_nan_pixels_stay_nan(self, tmp_path):
+        # Arrange: one pixel at 10 m/s, one without data; a linear curve 0 at 0 m/s to 1 at 20 m/s
+        time = pd.date_range("2030-01-01", periods=2, freq="h")
+        wind = np.array([[[10.0, np.nan]], [[10.0, np.nan]]])
+        xr.Dataset({WIND_SPEED_VARIABLE: (["time", "lat", "lon"], wind)},
+                   coords={"time": time, "lat": [47.0], "lon": [8.0, 8.1]}).to_netcdf(tmp_path / "wind.nc")
+        speeds = np.arange(0.0, 20.01, 0.01)
+        power_curve = pd.Series(speeds / 20.0, index=speeds)
+        out_path = tmp_path / "cf.nc"
+
+        # Act
+        write_capacity_factor_year(tmp_path / "wind.nc", out_path, power_curve, "linear", "linear")
+
+        # Assert: 10 m/s gives 0.5
+        with xr.open_dataset(out_path) as ds:
+            capacity_factors = ds[CAPACITY_FACTOR_VARIABLE]
+            np.testing.assert_allclose(capacity_factors.values[:, 0, 0], [0.5, 0.5], atol=1e-6)
+            assert np.isnan(capacity_factors.values[:, 0, 1]).all()
+            assert capacity_factors.attrs["turbine_type"] == "linear"

@@ -10,8 +10,10 @@ them with read_capacity_factors.
 
 import logging
 import time
+from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import dask
 import xarray as xr
 from dask.diagnostics import ProgressBar
@@ -40,6 +42,61 @@ def get_nc_encoding(sizes: dict[str, int]) -> dict:
     }
 
 
+def write_capacity_factor_year(in_path: Path, out_path: Path, power_curve: pd.Series, var_name: str,
+                               turbine_type: str) -> None:
+    """Write the hourly capacity factors (time, lat, lon) of one downscaled wind file; NaN pixels stay NaN."""
+    ds_wind = xr.open_dataset(in_path).chunk(BC_SUBDAILY_CHUNKS)
+
+    # Build valid spatial mask from first timestep
+    valid_mask = ds_wind[WIND_SPEED_VARIABLE].isel(time=0).notnull().compute()
+    n_lat, n_lon = len(ds_wind.lat), len(ds_wind.lon)
+    valid_idx = np.where(valid_mask.values.ravel())[0]
+    row_idx, col_idx = np.unravel_index(valid_idx, (n_lat, n_lon))
+    n_valid = len(valid_idx)
+    logging.info(f"  Valid spatial pixels: {n_valid}/{n_lat*n_lon} ({n_valid/(n_lat*n_lon)*100:.1f}%)")
+
+    # Stack to (time, pixel), keep only valid pixels
+    da_wind_valid = (
+        ds_wind[WIND_SPEED_VARIABLE]
+        .stack(pixel=("lat", "lon"))
+        .isel(pixel=valid_idx)
+        .reset_index("pixel")
+        .assign_coords(
+            lat=("pixel", ds_wind.lat.values[row_idx]),
+            lon=("pixel", ds_wind.lon.values[col_idx]),
+        )
+        .chunk({"time": BC_SUBDAILY_CHUNKS["time"], "pixel": -1})
+    )
+
+    logging.info("  Computing wind power ...")
+    with ProgressBar(dt=60):
+        da_power_valid = compute_wind_power(
+            da_wind_valid,
+            power_curve,
+            var_name,
+            step=0.01,
+            parallelized=True,
+        )
+        da_power_valid.name = var_name
+
+        # Reconstruct full (time, lat, lon) grid — invalid pixels → NaN
+        da_power_full = (
+            da_power_valid
+            .set_index(pixel=["lat", "lon"])
+            .unstack("pixel")
+            .reindex(lat=ds_wind.lat, lon=ds_wind.lon)
+            .transpose("time", "lat", "lon")
+        )
+
+        da_power_full.attrs["turbine_type"] = turbine_type
+        capacity_factor_dataset = da_power_full.to_dataset(name=CAPACITY_FACTOR_VARIABLE)
+        capacity_factor_dataset.attrs.update(get_cache_attributes({"turbine_type": turbine_type}))
+        capacity_factor_dataset.to_netcdf(
+            out_path, encoding={CAPACITY_FACTOR_VARIABLE: get_nc_encoding(dict(da_power_full.sizes))})
+    logging.info(f"  Saved: {out_path}")
+    ds_wind.close()
+
+
 def main(config: PipelineConfig) -> None:
     """Write hourly capacity factors per RCP and climate year to capacity_factor_year_dir (one NetCDF each)."""
     wind_downscaled_dir = config.paths.wind_downscaled_dir
@@ -62,9 +119,7 @@ def main(config: PipelineConfig) -> None:
             climate_years = config.get_climate_years(rcp)
             logging.info(f"RCP {rcp}: climate years = {climate_years}")
 
-            # ── Per-year pass ─────────────────────────────────────────────────────────────
-            # Process one year at a time to stay memory-safe.
-            # Skip years whose per-year output file already exists.
+            # One year at a time to stay memory-safe; years with a valid cached file are skipped.
             for climate_year in climate_years:
                 per_year_path = wind_capacity_factor_dir / \
                     CAPACITY_FACTOR_YEAR_FILE_NAME.format(rcp=rcp, climate_year=climate_year)
@@ -80,57 +135,8 @@ def main(config: PipelineConfig) -> None:
                     raise FileNotFoundError(f"Downscaled wind speed for {rcp} {climate_year} not found: {in_path}")
 
                 logging.info(f"  Processing {rcp} {climate_year} ...")
-                ds_wind = xr.open_dataset(in_path).chunk(BC_SUBDAILY_CHUNKS)
-                wind_var = WIND_SPEED_VARIABLE
-
-                # Build valid spatial mask from first timestep
-                valid_mask = ds_wind[wind_var].isel(time=0).notnull().compute()
-                n_lat, n_lon = len(ds_wind.lat), len(ds_wind.lon)
-                valid_idx = np.where(valid_mask.values.ravel())[0]
-                row_idx, col_idx = np.unravel_index(valid_idx, (n_lat, n_lon))
-                n_valid = len(valid_idx)
-                logging.info(f"  Valid spatial pixels: {n_valid}/{n_lat*n_lon} ({n_valid/(n_lat*n_lon)*100:.1f}%)")
-
-                # Stack to (time, pixel), keep only valid pixels
-                da_wind_valid = (
-                    ds_wind[wind_var]
-                    .stack(pixel=("lat", "lon"))
-                    .isel(pixel=valid_idx)
-                    .reset_index("pixel")
-                    .assign_coords(
-                        lat=("pixel", ds_wind.lat.values[row_idx]),
-                        lon=("pixel", ds_wind.lon.values[col_idx]),
-                    )
-                    .chunk({"time": BC_SUBDAILY_CHUNKS["time"], "pixel": -1})
-                )
-
-                logging.info("  Computing wind power ...")
-                with ProgressBar(dt=60):
-                    da_power_valid = compute_wind_power(
-                        da_wind_valid,
-                        power_curve_smoothed[var_name],
-                        var_name,
-                        step=0.01,
-                        parallelized=True,
-                    )
-                    da_power_valid.name = var_name
-
-                    # Reconstruct full (time, lat, lon) grid — invalid pixels → NaN
-                    da_power_full = (
-                        da_power_valid
-                        .set_index(pixel=["lat", "lon"])
-                        .unstack("pixel")
-                        .reindex(lat=ds_wind.lat, lon=ds_wind.lon)
-                        .transpose("time", "lat", "lon")
-                    )
-
-                    da_power_full.attrs["turbine_type"] = turbine_type
-                    capacity_factor_dataset = da_power_full.to_dataset(name=CAPACITY_FACTOR_VARIABLE)
-                    capacity_factor_dataset.attrs.update(get_cache_attributes({"turbine_type": turbine_type}))
-                    capacity_factor_dataset.to_netcdf(
-                        per_year_path, encoding={CAPACITY_FACTOR_VARIABLE: get_nc_encoding(dict(da_power_full.sizes))})
-                logging.info(f"  Saved: {per_year_path}")
-                ds_wind.close()
+                write_capacity_factor_year(in_path, per_year_path, power_curve_smoothed[var_name], var_name,
+                                           turbine_type)
 
     logging.info(f"Time to compute the capacity factors: {(time.time() - time_start) / 60:.1f} minutes")
 
