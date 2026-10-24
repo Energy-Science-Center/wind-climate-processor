@@ -15,6 +15,7 @@ import logging
 from pathlib import Path
 
 import dask
+import matplotlib
 import numpy as np
 import pandas as pd
 
@@ -41,6 +42,9 @@ logging.basicConfig(
     format="%(asctime)s — %(levelname)s — %(message)s",
 )
 log = logging.getLogger(__name__)
+
+# Figures are only written to files; the interactive Tk backend fails outside the main thread.
+matplotlib.use("Agg")
 
 DEFAULT_PIPELINE_CONFIG = Path("modules_playlist/run_pipeline.toml")
 DEFAULT_ANALYSIS_CONFIG = Path("modules_playlist/run_analysis.toml")
@@ -175,7 +179,7 @@ def coarse_wind_annual_maps(config: PipelineConfig):
     wind_dir  = config.paths.climate_3h_11km_dir
     mask_path = config.paths.windtopo_mask
 
-    mask = rxr.open_rasterio(mask_path).squeeze(drop=True)
+    mask = rxr.open_rasterio(mask_path).isel(band=0, drop=True)   # the WindTopo TIFs have one band per hour
     if mask.rio.crs is None:
         mask = mask.rio.write_crs(TARGET_CRS)
     mask = mask.rename({"y": "lat", "x": "lon"})
