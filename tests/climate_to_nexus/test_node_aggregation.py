@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+import xarray as xr
 
 from climate_to_nexus.config import get_config
 from climate_to_nexus.node_aggregation import NodeDictClimate, get_node_nc_files
@@ -104,3 +105,54 @@ class TestGetNodeNcFiles:
 
         # Assert
         assert [nc_file.name for nc_file in nc_files] == ["node_profiles_30bio_rcp26.nc", "node_profiles_30bio_rcp85.nc"]
+
+
+def _hourly_capacity_factors(years: list[int]) -> xr.DataArray:
+    time = pd.date_range(f"{years[0]}-01-01", f"{years[-1]}-12-31T23:00", freq="h")
+    time = time[np.isin(time.year, years)]
+    return xr.DataArray(np.full((len(time), 1, 1), 0.3), coords={"time": time, "lat": [47.0], "lon": [8.0]},
+                        dims=["time", "lat", "lon"])
+
+
+class TestGetYearMap:
+    def test_climate_year_without_capacity_factors_raises(self, processor):
+        # Arrange: rcp26 maps 2050 to climate year 2052, which is missing
+        capacity_factors = _hourly_capacity_factors([2030, 2039])
+
+        # Act / Assert
+        with pytest.raises(ValueError, match="2052"):
+            processor._get_year_map("rcp26", capacity_factors)
+
+
+class TestLoadClimateYears:
+    def test_leap_year_is_cut_to_8760_hours(self, processor):
+        # Arrange: 2032 is a leap year
+        capacity_factors = _hourly_capacity_factors([2032])
+
+        # Act
+        cf_by_climate_year = processor._load_climate_years(capacity_factors, {2030: 2032})
+
+        # Assert
+        assert cf_by_climate_year[2032].shape == (8760, 1, 1)
+
+
+class TestBuildNodeProfilesDataset:
+    def test_groups_are_placed_by_node_year_and_bin_and_missing_ones_are_nan(self, processor):
+        # Arrange: N1 has cat2 turbines in both years, N2 cat5 in 2050 only
+        def group(n: int, cf: float) -> dict:
+            return {"N": float(n), "P": n * TURBINE_MW, "CF_mean": cf, "E_ann": 1.0,
+                    "hourly_profile": np.full(8760, cf)}
+        year_results = {2050: {("N1", "cat2"): group(2, 0.25), ("N2", "cat5"): group(1, 0.1)},
+                        2030: {("N1", "cat2"): group(2, 0.3)}}
+
+        # Act
+        ds = processor._build_node_profiles_dataset(year_results, "mask", "rcp26")
+
+        # Assert
+        assert list(ds["node"].values) == ["N1", "N2"]
+        assert list(ds["year"].values) == [2030, 2050]
+        assert ds["CF_mean"].sel(node="N1", year=2030, bin="cat2").item() == pytest.approx(0.3)
+        assert ds["CF_mean"].sel(node="N1", year=2050, bin="cat2").item() == pytest.approx(0.25)
+        assert ds["P"].sel(node="N2", bin="cat5").item() == pytest.approx(TURBINE_MW)
+        assert np.isnan(ds["CF_mean"].sel(node="N2", year=2030, bin="cat5").item())
+        assert ds.sizes["time"] == 8760

@@ -24,6 +24,7 @@ import dask
 from pathlib import Path
 from scipy.spatial import KDTree
 from collections import defaultdict
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 from climate_to_nexus.capacity_factors import read_capacity_factors
@@ -80,6 +81,16 @@ def find_voronoi_shapefile(config: PipelineConfig) -> Path:
 # =============================================================================
 # Main Class
 # =============================================================================
+
+@dataclass(frozen=True)
+class MeanCfGrid:
+    """Cell centres of the mean CF grid (flattened lat, lon order), a KDTree on them and the mean CF per cell."""
+
+    kdtree: KDTree
+    flat_lats: np.ndarray
+    flat_lons: np.ndarray
+    mean_cf: np.ndarray
+
 
 class NodeDictClimate:
     """
@@ -139,28 +150,55 @@ class NodeDictClimate:
 
         Outputs are named node_profiles_{mask}_{rcp}.
         """
-        # CF dataset — same as normal per-RCP run
         da = self._load_cf_aligned(rcp)
+        mean_cf_grid = self._load_mean_cf_grid(rcp, da)
+        geojson_files = self._get_placement_files()
+        year_map = self._get_year_map(rcp, da)
+        cf_by_climate_year = self._load_climate_years(da, year_map)
 
-        # Mean CF TIF — use the per-RCP one for CF-bin assignment
+        for geojson_file in geojson_files:
+            mask_name = geojson_file.stem.replace(TURBINE_PLACEMENT_PREFIX, "")
+            logging.info("=" * 60)
+            logging.info(f"Combined placement / {rcp}: {mask_name}")
+
+            self._load_turbine_placements(str(geojson_file))
+
+            cell_indices, mean_cf = self._assign_cf_cells(mean_cf_grid)
+            cf_bins = self._assign_cf_bins(mean_cf)
+
+            year_results: Dict[int, Dict] = {}
+            for nexus_year, climate_year in year_map.items():
+                logging.info(f"  climate year {climate_year} -> Nexus-E year {nexus_year}")
+                turbine_records = self._extract_year_profiles(
+                    cf_by_climate_year[climate_year], climate_year, cell_indices
+                )
+                node_cf_bin_dict = self._aggregate_by_node_cf_bin(turbine_records, cf_bins)
+                year_results[nexus_year] = node_cf_bin_dict
+
+            self._write_node_profiles_netcdf(year_results, mask_name, rcp)
+            self._write_node_profiles_csv(year_results, mask_name, rcp)
+
+            logging.info(f"Completed combined placement: {mask_name} / {rcp}")
+
+    def _load_mean_cf_grid(self, rcp: str, da: xr.DataArray) -> "MeanCfGrid":
+        """Read the mean CF TIF of one RCP (used for the CF bins) and build a KDTree on its cell centres."""
         cf_mean_dir = self.config.paths.capacity_factor_mean_tif_dir
         mean_tif = os.path.join(cf_mean_dir, CF_MEAN_TIF_FILE_NAME.format(rcp=rcp))
         logging.info(f"Loading mean CF TIF for bin assignment: {mean_tif}")
         da_mean_tif = rxr.open_rasterio(mean_tif, masked=True).squeeze("band", drop=True)
         da_mean = da_mean_tif.rename({"x": "lon", "y": "lat"})
-        # Cell indices of the KDTree on this grid are used to read the CF NetCDF below.
+        # Cell indices of the KDTree on this grid are used to read the CF NetCDF.
         check_same_grid(da_mean, da, f"Mean CF TIF {mean_tif} and the CF NetCDF of {rcp}")
 
-        cf_lats = da_mean["lat"].values
-        cf_lons = da_mean["lon"].values
-        lon_grid, lat_grid = np.meshgrid(cf_lons, cf_lats)
+        lon_grid, lat_grid = np.meshgrid(da_mean["lon"].values, da_mean["lat"].values)
         flat_lats = lat_grid.ravel()
         flat_lons = lon_grid.ravel()
-        da_mean_flat = da_mean.values.ravel()
         kdtree = KDTree(np.column_stack([flat_lats, flat_lons]))
         logging.info(f"KDTree built from {len(flat_lats)} CF grid cells")
+        return MeanCfGrid(kdtree, flat_lats, flat_lons, da_mean.values.ravel())
 
-        # GeoJSONs from the combined placement folder
+    def _get_placement_files(self) -> List[Path]:
+        """Return the GeoJSONs of the combined placement, only those of placement_masks if it is set."""
         folder_placement = Path(self.config.paths.turbine_placement_geojson_dir) / COMBINED_PLACEMENT_NAME
         geojson_files = sorted(folder_placement.glob("*.geojson"))
         if not geojson_files:
@@ -173,8 +211,10 @@ class NodeDictClimate:
                 if f.stem.replace(TURBINE_PLACEMENT_PREFIX, "") in allowed_masks
             ]
             logging.info(f"placement_masks filter: {len(geojson_files)} file(s) selected")
+        return geojson_files
 
-        # {nexus_year: climate_year}, with year_source_override applied
+    def _get_year_map(self, rcp: str, da: xr.DataArray) -> Dict[int, int]:
+        """Return {nexus_year: climate_year} of one RCP (year_source_override applied); raises if a year has no CF data."""
         year_map = self.config.get_year_map(rcp)
         if self.config.year_source_override.get(rcp):
             logging.info(f"year_source_override [{rcp}]: {self.config.year_source_override[rcp]}")
@@ -186,10 +226,12 @@ class NodeDictClimate:
                 f"Climate years {list(skipped.values())} (Nexus-E years {list(skipped.keys())}) "
                 f"are not in the capacity factor data of {rcp}"
             )
-        year_map = {nexus_year: climate_year for nexus_year, climate_year in year_map.items() if climate_year in available_years}
         logging.info(f"Years to process: {year_map}")
+        return year_map
 
-        # Pre-load source years into RAM
+    @staticmethod
+    def _load_climate_years(da: xr.DataArray, year_map: Dict[int, int]) -> Dict[int, np.ndarray]:
+        """Load the capacity factors (8760, lat, lon) of each climate year into RAM, 29 February removed."""
         cf_by_climate_year: Dict[int, np.ndarray] = {}
         for climate_year in sorted(set(year_map.values())):
             da_year = da.sel(time=slice(f"{climate_year}-01-01", f"{climate_year}-12-31"))
@@ -206,32 +248,7 @@ class NodeDictClimate:
                 raise ValueError(f"Unexpected profile length {climate_year_cf.shape[0]} for year {climate_year}")
             cf_by_climate_year[climate_year] = climate_year_cf
             logging.info(f"Year {climate_year} loaded.")
-
-        for geojson_file in geojson_files:
-            mask_name = geojson_file.stem.replace(TURBINE_PLACEMENT_PREFIX, "")
-            logging.info("=" * 60)
-            logging.info(f"Combined placement / {rcp}: {mask_name}")
-
-            self._load_turbine_placements(str(geojson_file))
-
-            cell_indices, mean_cf = self._assign_cf_cells(
-                kdtree, flat_lats, flat_lons, da_mean_flat
-            )
-            cf_bins = self._assign_cf_bins(mean_cf)
-
-            year_results: Dict[int, Dict] = {}
-            for nexus_year, climate_year in year_map.items():
-                logging.info(f"  climate year {climate_year} -> Nexus-E year {nexus_year}")
-                turbine_records = self._extract_year_profiles(
-                    cf_by_climate_year[climate_year], climate_year, cell_indices
-                )
-                node_cf_bin_dict = self._aggregate_by_node_cf_bin(turbine_records, cf_bins)
-                year_results[nexus_year] = node_cf_bin_dict
-
-            self._write_node_profiles_netcdf(year_results, mask_name, rcp)
-            self._write_node_profiles_csv(year_results, mask_name, rcp)
-
-            logging.info(f"Completed combined placement: {mask_name} / {rcp}")
+        return cf_by_climate_year
 
     # =========================================================================
     # Data loading
@@ -293,13 +310,7 @@ class NodeDictClimate:
     # CF grid cell assignment
     # =========================================================================
 
-    def _assign_cf_cells(
-        self,
-        kdtree: KDTree,
-        flat_lats: np.ndarray,
-        flat_lons: np.ndarray,
-        da_mean_flat: np.ndarray,
-    ) -> Tuple[np.ndarray, np.ndarray]:
+    def _assign_cf_cells(self, grid: "MeanCfGrid") -> Tuple[np.ndarray, np.ndarray]:
         """
         For each turbine find the nearest CF grid cell (KDTree on lat/lon).
 
@@ -311,14 +322,14 @@ class NodeDictClimate:
         turbine_lons = self.turbine_placements.geometry.x.values
         turbine_pts = np.column_stack([turbine_lats, turbine_lons])
 
-        _, cell_indices = kdtree.query(turbine_pts)
+        _, cell_indices = grid.kdtree.query(turbine_pts)
 
-        mean_cf = da_mean_flat[cell_indices]
+        mean_cf = grid.mean_cf[cell_indices]
 
         # Diagnostic: distance between turbine location and assigned cell centre
         dist_deg = np.sqrt(
-            (turbine_lats - flat_lats[cell_indices]) ** 2
-            + (turbine_lons - flat_lons[cell_indices]) ** 2
+            (turbine_lats - grid.flat_lats[cell_indices]) ** 2
+            + (turbine_lons - grid.flat_lons[cell_indices]) ** 2
         )
         logging.info(
             f"Cell assignment: mean delta ={dist_deg.mean():.5f} deg  max delta ={dist_deg.max():.5f} deg"
@@ -466,8 +477,24 @@ class NodeDictClimate:
     def _write_node_profiles_netcdf(
         self, year_results: Dict[int, Dict], mask_name: str, rcp: str
     ) -> None:
+        """Save node/CF-bin data for all years to node_profiles_{mask}_{rcp}.nc (see _build_node_profiles_dataset)."""
+        output_dir = self.config.node_nc_output_dir
+        os.makedirs(output_dir, exist_ok=True)
+        nc_path = os.path.join(output_dir, NODE_NC_FILE_NAME.format(mask_name=mask_name, rcp=rcp))
+
+        ds = self._build_node_profiles_dataset(year_results, mask_name, rcp)
+        encoding = {
+            var: {"zlib": True, "complevel": 4, "shuffle": True} for var in ds.data_vars
+        }
+        ds.to_netcdf(nc_path, encoding=encoding)
+        ds.close()
+        logging.info(f"Saved NC ({ds.sizes['node']} nodes, {ds.sizes['year']} years): {nc_path}")
+
+    def _build_node_profiles_dataset(
+        self, year_results: Dict[int, Dict], mask_name: str, rcp: str
+    ) -> xr.Dataset:
         """
-        Save node/CF-bin data for all years to a single NetCDF.
+        Return the node/CF-bin data of all years as one Dataset.
 
         Dimensions:
           N, P            : (node, bin)          — turbine count / capacity, year-invariant
@@ -480,10 +507,6 @@ class NodeDictClimate:
           time : hour-of-year index 0..8759
           bin  : CF-bin labels (cat1..cat5)
         """
-        output_dir = self.config.node_nc_output_dir
-        os.makedirs(output_dir, exist_ok=True)
-        nc_path = os.path.join(output_dir, NODE_NC_FILE_NAME.format(mask_name=mask_name, rcp=rcp))
-
         cf_bin_to_idx = {label: i for i, label in enumerate(self.cf_bin_labels)}
 
         nexus_years  = sorted(year_results.keys())
@@ -554,13 +577,7 @@ class NodeDictClimate:
         ds["year"].attrs          = {"long_name": "Nexus-E scenario year"}
         ds["time"].attrs          = {"long_name": "Hour of year (0-indexed)",      "units": "hours"}
         ds["bin"].attrs           = {"long_name": "CF bin label"}
-
-        encoding = {
-            var: {"zlib": True, "complevel": 4, "shuffle": True} for var in ds.data_vars
-        }
-        ds.to_netcdf(nc_path, encoding=encoding)
-        ds.close()
-        logging.info(f"Saved NC ({n_nodes} nodes, {n_years} years): {nc_path}")
+        return ds
 
     # =========================================================================
     # Nexus-E CSV output
