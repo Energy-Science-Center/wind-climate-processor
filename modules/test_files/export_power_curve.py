@@ -6,15 +6,16 @@ oedb cache, falls back to fetching from OpenEnergy DB).
 
 Output: modules/test_files/power_curve_<turbine_type>.csv
   Columns: wind_speed [m/s], power_kW
+
+Run from the repository root:
+    python -m modules.test_files.export_power_curve
 """
 
-import sys
 from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
-# Make wind_turbine_utils importable from repo root
-sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from climate_to_nexus.power_curves import get_turbine_data
 
 # =============================================================================
