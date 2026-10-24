@@ -429,6 +429,32 @@ def _process_single_nc(
 # Main
 # =============================================================================
 
+def _read_templates(config: PipelineConfig) -> tuple[dict, dict]:
+    """Return the node info per node ID (nodeCodes file of strgrid) and the constant gens columns (gens_template)."""
+    template_file_gens  = config.paths.gens_template
+    template_file_nodes = config.node_codes_file
+    if not template_file_gens.exists():
+        raise FileNotFoundError(f"gens_template not found: {template_file_gens}")
+    if not template_file_nodes.exists():
+        raise FileNotFoundError(
+            f"nodeCodes file not found for strgrid='{config.processing.strgrid}': {template_file_nodes}"
+        )
+
+    logging.info("Loading templates...")
+    df_gens_template = pd.read_csv(template_file_gens, delimiter=";")
+    df_node_codes    = pd.read_excel(template_file_nodes, sheet_name="Sheet1")
+    return build_node_info_lookup(df_node_codes), extract_template_values(df_gens_template)
+
+
+def _get_nexus_years(nc_files: list[Path]) -> list[int]:
+    """Return the sorted Nexus-E years of the year coordinate of all node NetCDFs."""
+    nexus_years = []
+    for nc_path in nc_files:
+        with xr.open_dataset(nc_path, decode_timedelta=False) as ds_tmp:
+            nexus_years.extend(int(y) for y in ds_tmp.coords["year"].values)
+    return sorted(set(nexus_years))
+
+
 def main(config: PipelineConfig) -> None:
     """Write profiles.csv and gens.csv for every node NetCDF of the configured strgrid."""
     # --- NC folder ---
@@ -442,27 +468,9 @@ def main(config: PipelineConfig) -> None:
     output_dir = config.nexuse_csv_output_dir
     os.makedirs(output_dir, exist_ok=True)
 
-    # --- Templates ---
-    template_file_gens  = config.paths.gens_template
-    template_file_nodes = config.node_codes_file
-    if not template_file_gens.exists():
-        raise FileNotFoundError(f"gens_template not found: {template_file_gens}")
-    if not template_file_nodes.exists():
-        raise FileNotFoundError(
-            f"nodeCodes file not found for strgrid='{config.processing.strgrid}': {template_file_nodes}"
-        )
+    node_info_lookup, template_values = _read_templates(config)
 
-    logging.info("Loading templates...")
-    df_gens_template = pd.read_csv(template_file_gens, delimiter=";")
-    df_node_codes    = pd.read_excel(template_file_nodes, sheet_name="Sheet1")
-    node_info_lookup = build_node_info_lookup(df_node_codes)
-
-    # Collect all unique years from the year coordinate of the NC files
-    nexus_years = []
-    for nc_path in nc_files:
-        with xr.open_dataset(nc_path, decode_timedelta=False) as ds_tmp:
-            nexus_years.extend(int(y) for y in ds_tmp.coords["year"].values)
-    nexus_years = sorted(set(nexus_years))
+    nexus_years = _get_nexus_years(nc_files)
     logging.info(f"Nexus-E years to process: {nexus_years}")
 
     year_config = _build_year_config(
@@ -475,9 +483,6 @@ def main(config: PipelineConfig) -> None:
     year_pairs_list = _build_year_pairs(nexus_years, {})
     year_pairs_map  = {start: (start, end) for start, end in year_pairs_list}
     logging.info(f"Year ranges: {year_pairs_list}")
-
-    # --- Template values ---
-    template_values = extract_template_values(df_gens_template)
 
     # --- Process each NC file ---
     n_ok = 0

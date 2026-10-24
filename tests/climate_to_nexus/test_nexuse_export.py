@@ -9,6 +9,7 @@ from climate_to_nexus.nexuse_export import (
     _build_year_config,
     _build_year_pairs,
     _calculate_annualized_costs,
+    _get_nexus_years,
     generate_new_gens_rows,
     generate_new_profiles_from_nc,
 )
@@ -189,3 +190,16 @@ class TestBuildYearPairs:
 
         # Assert
         assert pairs == [(2050, 2100)]
+
+
+class TestGetNexusYears:
+    def test_years_of_all_files_are_merged_and_sorted(self, tmp_path):
+        # Arrange
+        for name, years in [("a.nc", [2050, 2030]), ("b.nc", [2040, 2030])]:
+            xr.Dataset(coords={"year": years}).to_netcdf(tmp_path / name)
+
+        # Act
+        nexus_years = _get_nexus_years([tmp_path / "a.nc", tmp_path / "b.nc"])
+
+        # Assert
+        assert nexus_years == [2030, 2040, 2050]
