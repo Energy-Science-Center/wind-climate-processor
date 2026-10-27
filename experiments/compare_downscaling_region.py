@@ -2,7 +2,7 @@
 compare_downscaling_region.py
 
 Compares Stage 1 downscaling variants on a test region, fully in memory.
-Only small summary files are written, no 250 m NetCDFs.
+Only small summary files are written, no 265 m NetCDFs.
 
 Variants (all multiplicative QDM, all keep the WindTopo level):
   old_cmethods_2016  current setup: cmethods QDM (value bins), simh = model year 2016

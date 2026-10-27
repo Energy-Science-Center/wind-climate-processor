@@ -1,10 +1,9 @@
 # s2z_climate_to_nexus
 
-Converts coarse-grid climate model wind speeds into Nexus-E-ready `gens.csv` and `profiles.csv` files.
-The full pipeline runs in six sequential stages (plus an optional validation stage), all driven by a **single entry point**: `run_pipeline.py` with one playlist TOML.
-A full production run (2 RCPs, 3 years, 4 masks) takes roughly 12 hours on server hardware.
-Stages 1 and 4 require over 75 GB of RAM at peak. It is recommended to run on a server, not a laptop.
-**Input climate and historical wind data must be in place before running — see [Setup](#1-setup--prerequisites).**
+Converts climate model wind speeds into climate-impacted wind generators and hourly profiles for Nexus-E (`gens.csv` and `profiles.csv`, one pair per placement mask and RCP).
+The 3-hourly model wind is interpolated to hourly and downscaled from ~11 km to ~265 m with historical WindTopo wind; turbines are then placed inside the placement masks (exclusion criteria) once on the mean of both RCPs, so both scenarios share the same turbine locations.
+Everything runs from **one entry point**, `run_pipeline.py`, with one playlist TOML: six stages plus an optional validation stage. A full production run (2 RCPs, 3 climate years per RCP, 4 masks) takes roughly 12 hours; Stages 1 and 4 need over 75 GB of RAM at peak, so run it on a server.
+**The input data must be in place and the `[year_map]` set before running; the pipeline also needs free disk space for the intermediate files (the Stage 2 `temp` folder alone holds 16 GB per RCP), see [Setup](#1-setup--prerequisites).**
 
 ---
 
@@ -48,6 +47,7 @@ python run_pipeline.py
 python run_pipeline.py --config modules_playlist/run_pipeline_small.toml
 ```
 
+Set `[year_map]` (below) before the first run: it decides which climate model years are processed.
 The playlist is checked before any stage runs: a missing, unknown or misspelt key stops the run with a message that lists the allowed keys. The run stops at the first stage that fails and exits with code 1.
 
 ---
@@ -62,7 +62,7 @@ downscaling            = false   # Stage 1: pooled QDM -> wind_speed_100m_downsc
 downscaling_validation = false   # Stage 1.1 (optional): diagnostics -> downscaling_validation_dir
 capacity_factors       = false   # Stage 2: power curve -> temp/capacity_factor_{rcp}_{climate_year}.nc (~5 h 52 min)
 turbine_placement      = false   # Stage 3: placement -> combined/turbine_placement_{mask}.geojson (~3 h 30 min)
-node_aggregation       = false   # Stage 4: node aggregation -> node_profiles_{mask}_{rcp}.nc (~30-45 min)
+node_aggregation       = true   # Stage 4: node aggregation -> node_profiles_{mask}_{rcp}.nc (~30-45 min)
 nexuse_export          = true    # Stage 5: Nexus-E export -> {mask}_{rcp}/profiles.csv + gens.csv (~12 min)
 ```
 
@@ -74,7 +74,7 @@ nexuse_export          = true    # Stage 5: Nexus-E export -> {mask}_{rcp}/profi
 [processing]
 rcps         = ["rcp26", "rcp85"]  # RCP scenarios to run: rcp26 | rcp85
 turbine_type = "E-92/2350"         # power curve: E-82/2300 | E-92/2350 | E-141/4200 | V90/2000 | V112/3300
-strgrid      = "strgrid2040"       # node grid: strgrid2017 | strgrid2040
+strgrid      = "strgrid2017"       # node grid: strgrid2017 | strgrid2040
 turbine_capacity_mw      = 2.35   # rated power of one turbine of turbine_type (MW)
 placement_cf_threshold   = 0.12   # Stage 3: minimum mean CF of a turbine site
 placement_min_distance_m = 500    # Stage 3: minimum distance between two turbines (m)
@@ -113,7 +113,7 @@ windtopo_mask           = "data/1_inputs/climate_wind/historical_1h_265m_tif/CH_
 wind_historical_nc_dir           = "data/1_inputs/climate_wind/historical_1h_265m"
 downscaling_validation_dir       = "data/2_intermediate_files/wind/downscaling_validation"
 wind_downscaled_dir              = "data/1_inputs/climate_wind/downscaled_data/pooled-percentile-qdm"
-wind_capacity_factor_dir         = "data/1_inputs/climate_wind/capacity_factor_1h_250m/pooled-percentile-qdm"
+wind_capacity_factor_dir         = "data/1_inputs/climate_wind/capacity_factor_1h_265m/pooled-percentile-qdm"
 capacity_factor_mean_tif_dir     = "data/2_intermediate_files/wind/climate_cf_mean/pooled-percentile-qdm"
 turbine_placement_validation_dir = "data/2_intermediate_files/wind/turbine_placement/validation/2026-09-23"
 node_nc_validation_dir           = "data/2_intermediate_files/wind/node_nc_validation"
@@ -139,7 +139,7 @@ dask_threads            = 36   # threads of the Dask computations in Stages 2 an
 
 ### `[year_map]` — year alignment
 
-Maps each Nexus-E year to the climate model year used for it. The climate years are the "average years" for European costs from ZenGarden runs; the same years are used for all sectors (hydro, solar, cooling, Switzerland and Europe), so all of them share one weather year. They are not chosen from the wind data.
+Maps each Nexus-E year to the climate model year used for it, per RCP; every RCP in `rcps` needs a table. This is an input of the pipeline: Stages 1 to 4 process exactly the years listed here. The climate years are the "average years" for European costs from ZenGarden runs; the same years are used for all sectors (hydro, solar, cooling, Switzerland and Europe), so all of them share one weather year. They are not chosen from the wind data.
 
 ```toml
 [year_map.rcp26]
@@ -177,14 +177,15 @@ Stage 0  observations              Historical TIFs (6-hourly, ~265 m)
 
 Stage 1  downscaling               Climate NetCDF (3-hourly, 11 km)
                                    + WindTopo NC (Stage 0 output)
-                                         ↓ hourly interpolation + pooled percentile QDM
+                                         ↓ hourly interpolation, downscaling to the WindTopo grid,
+                                           bias correction with pooled percentile QDM
                                    wind_speed_100m_downscaled_{rcp}_{climate_year}.nc
 
 Stage 2  capacity_factors          Downscaled NetCDFs
                                          ↓ turbine power curve (E-92/2350)
                                    temp/capacity_factor_{rcp}_{climate_year}.nc (hourly CF, ~265 m grid)
 
-Stage 3  turbine_placement         Placement masks + mean CF TIFs (averaged over the RCPs)
+Stage 3  turbine_placement         Placement masks + mean CF TIFs (one per RCP, then averaged over both RCPs)
                                          ↓ greedy placement (CF threshold + distance)
                                    combined/turbine_placement_{mask}.geojson
 
@@ -197,11 +198,50 @@ Stage 5  nexuse_export             Node NetCDFs
                                    {mask}_{rcp}/profiles.csv + gens.csv
 ```
 
-Each stage is one module of the `climate_to_nexus` package; `[run]` uses the same names.
+Each stage is one module of the `climate_to_nexus` package; `[run]` uses the same names. CF is the capacity factor: hourly turbine output divided by rated power (0 to 1).
 
 ---
 
-## 4. Data Structure
+## 4. Downscaling Method
+
+Stage 1 does two things per RCP and climate year. **Downscaling** puts the coarse model on the fine grid: every valid WindTopo pixel (~265 m, 71,843 pixels, about 6 % of the 852 x 1,319 WindTopo grid) takes the series of its nearest model cell (~11 km), and its own WindTopo distribution gives it the local pattern (ridges, valleys). **Bias correction** maps the model distribution to the WindTopo distribution with a multiplicative quantile delta mapping (QDM, Cannon et al. 2015) on percentiles:
+
+```
+out(t) = simp(t) * R(e(t))                e(t)  = rank of hour t within the target year itself
+R(p)   = Q_obs(p) / Q_simh(p)             p     = percentile level, 1 % to 99 %
+```
+
+`obs` is the WindTopo year 2016 of the pixel (8,760 h without 29 February), `simh` the model reference of the pixel's cell, `simp` the model target year of that cell; `Q` are percentiles. All three are wind speeds at 100 m in m/s.
+
+- **Pooled reference.** `simh` pools all hours of the range `reference_years` (2016 to 2035; 2017 is missing in the climate files, so 19 years are used) of the same RCP. With a single reference year, rcp85 came out 6 to 15 % higher in annual energy than rcp26 (summed over all turbines of one mask, same installed capacity, per Nexus-E year) although the annual mean wind of the raw model differed by only -1 to +4 % (11 km domain, same climate years): the RCP runs are not synchronised, so one reference year is a random weather year that differs between the two files.
+- **Percentiles with constant tails.** `n_percentiles = 99` levels from 1 % to 99 % (each covers about 1 % of the hours, 88 of 8,760 h); the correction of the 1 % and 99 % level holds beyond them. `R` is limited to 10 to guard against near-zero model percentiles.
+- **Level and sequence.** The corrected wind has the WindTopo level: over the valid pixels the WindTopo 2016 annual mean is 2.90 m/s, the model about 4.2 m/s on the same pixels (annual mean over the valid pixels, before the correction). The hourly sequence and the windy or calm character of the target year come from the model, interpolated from 3-hourly to hourly with a cubic spline (negative values set to 0); no variability below 3 h is added, and all pixels of one cell share the same rank sequence.
+- **Target years.** The target years come from `[year_map]` and are not chosen from the wind data (see above). A calm model year stays calm.
+
+The reasoning behind this choice is in [docs/downscaling_decision.md](docs/downscaling_decision.md). Alternatives tried before are in `experiments/downscaling_methods.py` (delta method, cmethods QDM, signal-preserving QDM, coarse-cell scaling); `experiments/compare_downscaling_region.py` compares them on a test region (`[test_region]`).
+
+---
+
+## 5. Turbine Placement
+
+Turbines are placed once per placement mask on the mean capacity factor of both RCPs, so every scenario has the same turbine locations and the profiles of the RCPs are directly comparable. The mean CF is the capacity factor averaged over all hours of all climate years of the RCP (0 to 1), then averaged over the RCPs.
+
+1. Candidate cells: mask value 1 and inside the WindTopo extent.
+2. Cells with a mean CF below `placement_cf_threshold` (0.12, mean over all hours) are discarded.
+3. The remaining cells are sorted by CF, highest first.
+4. A turbine is accepted if it is at least `placement_min_distance_m` (500 m, distance in EPSG:2056) from every turbine already placed.
+
+Stage 4 then groups the turbines per node into five CF bins of their mean CF in each RCP (a value on an edge belongs to the lower bin):
+
+| Bin | `cat1` | `cat2` | `cat3` | `cat4` | `cat5` |
+|---|---|---|---|---|---|
+| mean CF | above 0.30 | 0.25 to 0.30 | 0.20 to 0.25 | 0.15 to 0.20 | 0 to 0.15 |
+
+The bin of a turbine can differ between the RCPs (a windier year moves it up), the installed capacity per node stays the same.
+
+---
+
+## 6. Data Structure
 
 ```
 data/
@@ -216,7 +256,7 @@ data/
       wind_simp_1h_{rcp}.nc                        ← Stage 1 intermediate (hourly climate years)
     downscaled_data/{method}/
       wind_speed_100m_downscaled_{rcp}_{climate_year}.nc   ← Stage 1 output
-    capacity_factor_1h_250m/{method}/temp/
+    capacity_factor_1h_265m/{method}/temp/
       capacity_factor_{rcp}_{climate_year}.nc      ← Stage 2 output (can be deleted after a run)
 
   2_intermediate_files/wind/
@@ -269,11 +309,13 @@ data/
 | `profiles.csv` | 5 | Hourly profiles in MWh (CF × installed capacity), one row per (node, bin, Nexus-E year), 8760 h |
 | `gens.csv` | 5 | Generator table in the Nexus-E database format: installed capacity, annualised costs, node metadata |
 
+The strgrid inputs sit in `strgrid_dir` as `strgrid{year}/nodeCodes_strgrid{year}.xlsx` and `strgrid{year}/strgrid{year}_shp/*.shp` (the Voronoi polygons of the nodes). In `gens.csv` the end year of a generator follows the Nexus-E pathway rule: Nexus-E year 2030 ends in 2039, 2040 in 2049, 2050 in 2100.
+
 Files that a stage reuses when they exist (the WindTopo NetCDF, the capacity factor files and the mean CF TIFs) record the settings they were made with and are reused only if these match; otherwise the run stops. Set `recompute_cached_files = true` to recompute them.
 
 ---
 
-## 5. Stage Details
+## 7. Stage Details
 
 ### Stage 0 — WindTopo pre-processing (`climate_to_nexus/observations.py`)
 
@@ -287,22 +329,22 @@ Reads the raw WindTopo GeoTIFF files (6-hourly bands, ~265 m resolution), concat
 
 ---
 
-### Stage 1 — Bias correction (`climate_to_nexus/downscaling.py`)
+### Stage 1 — Downscaling and bias correction (`climate_to_nexus/downscaling.py`)
 
-Takes 3-hourly climate model wind speeds at 100 m on a coarse grid (~11 km) and corrects them to the statistical distribution of the high-resolution WindTopo observations with **pooled percentile quantile delta mapping**. The reference of the model (simh) is the pooled years `reference_years` of the same RCP, so the correction does not depend on one random model year; the target year keeps its own hourly sequence and anomaly.
+Interpolates the 3-hourly model wind (~11 km) to hourly, downscales it to the WindTopo grid (~265 m) and corrects it to the WindTopo distribution with pooled percentile QDM; the method is explained in [Downscaling Method](#4-downscaling-method). Writes one file per RCP and climate year.
 
 | Step | Function | Notes |
 |------|----------|-------|
 | A | `get_simulated_wind_data()` | loads the 3-hourly climate data of the climate years; raises if a year is missing in the file |
 | B | `interpolate_to_hourly()` | cubic spline to hourly; negative overshoots are set to 0; writes `wind_simp_1h_{rcp}.nc` |
 | C | `build_pooled_simh()` | hourly model reference pooled over `reference_years` (years missing in the file, e.g. 2017, are skipped) |
-| D | `apply_pooled_percentile_qdm()` | correction per pixel with 99 percentile levels and constant tails; one climate year at a time to limit RAM |
-
-The methods compared before choosing this one (delta method, cmethods QDM, signal-preserving QDM, coarse-cell scaling) are in `experiments/downscaling_methods.py`; `experiments/compare_downscaling_region.py` compares them on a test region (`[test_region]`).
+| D | `get_pixel_cell_mapping()` | valid WindTopo pixels and the nearest model cell of each (KDTree on lat/lon), once per RCP |
+| E | `apply_pooled_percentile_qdm()` | correction per pixel with `n_percentiles` levels and constant tails; one climate year at a time to limit RAM |
+| F | `write_downscaled_year()` | writes the corrected wind on the full WindTopo grid (NaN outside the valid pixels) |
 
 ---
 
-### Stage 1.1 Validation — Downscaling diagnostics (`climate_to_nexus/downscaling_validation.py`)
+### Stage 1.1 — Downscaling validation (`climate_to_nexus/downscaling_validation.py`)
 
 Optional stage that evaluates the bias correction. It computes temporal means of the simulated, corrected and observed wind fields and writes them, together with annual mean rasters at ~265 m, summary statistics and a wind speed histogram, to `downscaling_validation_dir`. Toggle with `downscaling_validation = true`.
 
@@ -320,6 +362,7 @@ Reads the bias-corrected wind speed NetCDFs and applies a **turbine power curve*
 | Function | Purpose |
 |----------|---------|
 | `compute_smooth_power_curve(turbine_type)` | reads the stored manufacturer curve, normalises to 0–1, smooths with turbulence intensity (σ = 0.1246, Knorr 2016) |
+| `write_capacity_factor_year(...)` | converts one downscaled file to a capacity factor file; skipped if it exists with the same turbine type |
 | `compute_wind_power(wind_speed, power_curve, ...)` | maps wind speed to CF by table lookup with Dask `map_blocks`; 0 below cut-in and above cut-out |
 | `read_capacity_factors(config, rcp)` | opens the climate years of one RCP together; raises if a year is missing or the files are for another turbine type |
 
@@ -327,12 +370,7 @@ Reads the bias-corrected wind speed NetCDFs and applies a **turbine power curve*
 
 ### Stage 3 — Turbine placement (`climate_to_nexus/turbine_placement.py`)
 
-Places turbines once per mask on the mean capacity factor averaged over the RCPs, so all scenarios share the same turbine locations. The mean CF TIF per RCP is computed from the hourly CF (cached), resampled to the mask resolution and averaged over the RCPs. Placement uses a greedy algorithm per mask:
-
-1. Candidate pixels = mask value 1, intersected with the WindTopo valid extent.
-2. Discard pixels below `placement_cf_threshold`.
-3. Sort remaining pixels by CF descending.
-4. Accept a turbine only if it is at least `placement_min_distance_m` from all already placed turbines (distances in EPSG:2056).
+Places the turbines per mask as described in [Turbine Placement](#5-turbine-placement). The mean CF TIF of each RCP is computed from the hourly CF (cached), resampled to the mask resolution and averaged over the RCPs; the placement runs on that average.
 
 | Step | Function | Notes |
 |------|----------|-------|
@@ -378,7 +416,7 @@ Converts the node NetCDFs into the two CSV files of the Nexus-E database. `profi
 
 ---
 
-## 6. Data Sources
+## 8. Data Sources
 
 | Data | Source |
 |------|--------|
@@ -392,11 +430,11 @@ Converts the node NetCDFs into the two CSV files of the Nexus-E database. `profi
 
 ---
 
-## 7. Important Notes
+## 9. Important Notes
 
 - **Wind speed must be at 100 m.** No height extrapolation is applied. `extrapolate_wind_speed()` in `climate_to_nexus/power_curves.py` can be used if your input is at a different height.
 - **Units:** wind speed in m/s; capacity factors are 0–1 (normalised, not MW); `profiles.csv` values are in MWh (CF × installed capacity in MW).
-- **Skipping stages.** Set the `[run]` flags of stages whose outputs already exist to `false`. Within a stage, cached files are reused only if they were made with the same settings (see [Data Structure](#4-data-structure)).
+- **Skipping stages.** Set the `[run]` flags of stages whose outputs already exist to `false`. Within a stage, cached files are reused only if they were made with the same settings (see [Data Structure](#6-data-structure)).
 - **The `temp` folder of Stage 2** holds the hourly capacity factors (16 GB per RCP on the full data). Stages 3 and 4 read it; delete it yourself once these stages are done.
 - **`single_mask = true`** picks the first `.tif` in `placement_masks_dir` and uses it in all stages.
 - **Year source override.** If a climate year has missing data, replace it in `run_pipeline.toml`; Stages 1 to 4 then use the replacement year:
@@ -413,6 +451,7 @@ Converts the node NetCDFs into the two CSV files of the Nexus-E database. `profi
 
 | Contribution | Author |
 |---|---|
-| `turbine_placement.py`, `node_aggregation.py`, `nexuse_export.py`, `run_pipeline.py` | Jara Spaete, ETH Zurich / Speed2Zero |
+| `downscaling.py`, `turbine_placement.py`, `node_aggregation.py`, `nexuse_export.py`, `run_pipeline.py` | Jara Späte, Power Systems Laboratory, ETH Zurich / Speed2Zero |
 | `capacity_factors.py`, `power_curves.py` | Yann Yasser Haddad (integrated into this pipeline) |
-| `downscaling.py` | Jasmine Garland, Colorado / Speed2Zero |
+
+Power Systems Laboratory, ETH Zurich, project Speed2Zero.
