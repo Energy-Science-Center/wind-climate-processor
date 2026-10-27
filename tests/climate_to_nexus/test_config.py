@@ -53,8 +53,9 @@ class TestGetConfig:
         # Act
         config = get_config(_playlist())
 
-        # Assert: the folders on disk are spelt "strgird"
-        assert config.node_codes_file == Path("data/strgrid_dir/strgird2040/nodeCodes_strgrid2040.xlsx")
+        # Assert
+        assert config.node_codes_file == Path("data/strgrid_dir/strgrid2040/nodeCodes_strgrid2040.xlsx")
+        assert config.voronoi_shp_dir == Path("data/strgrid_dir/strgrid2040/strgird2040_shp")
         assert config.node_nc_output_dir == Path("data/node_nc_dir/strgrid2040")
 
     def test_year_source_override_replaces_only_existing_nexus_years(self):
