@@ -60,7 +60,6 @@ node_nc_validation_dir           = "data/small/output/node_nc_validation"
 turbine_placement_geojson_dir    = "data/small/output/turbine_placement/geojson"
 node_nc_dir                      = "data/small/output/wind_node_nc"
 nexuse_csv_dir                   = "data/small/output/nexuse"
-analysis_output_dir           = "data/small/output/plots"
 
 [performance]
 dask_threads            = 8

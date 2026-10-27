@@ -19,7 +19,7 @@ PLAYLIST = {
         "wind_historical_tif_dir", "windtopo_mask", "wind_historical_nc_dir", "downscaling_validation_dir",
         "wind_downscaled_dir", "wind_capacity_factor_dir", "capacity_factor_mean_tif_dir",
         "turbine_placement_validation_dir", "node_nc_validation_dir", "turbine_placement_geojson_dir",
-        "node_nc_dir", "nexuse_csv_dir", "analysis_output_dir"]},
+        "node_nc_dir", "nexuse_csv_dir"]},
     "performance": {"dask_threads": 36},
     "costs": {"data_dir": "cost_data", "cost_scenario": "Reference"},
     "year_map": {"rcp26": {"2030": 2030, "2040": 2039, "2050": 2052},

@@ -67,7 +67,6 @@ class PathSettings:
     turbine_placement_geojson_dir: Path
     node_nc_dir: Path
     nexuse_csv_dir: Path
-    analysis_output_dir: Path  # run_analysis.py: one subfolder per analysis
     wind_atlas_cf_tif: Path | None = None  # optional: placement on the Swiss Wind Atlas CF instead of the climate CF
 
 
