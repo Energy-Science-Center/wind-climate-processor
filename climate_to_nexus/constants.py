@@ -18,6 +18,9 @@ CF_BIN_EDGES = (0, 0.15, 0.2, 0.25, 0.3, 1)
 CF_BIN_LABELS = ("cat5", "cat4", "cat3", "cat2", "cat1")
 CF_BIN_DISPLAY_LABELS = ("cf <= 0.15", "0.15-0.2", "0.2-0.25", "0.25-0.3", "cf > 0.3")
 
+# End year of the generators per Nexus-E year (nexus-e pathway rule: 2030 to 2039, 2040 to 2049, 2050 to 2100).
+NEXUS_END_YEARS = {2030: 2039, 2040: 2049, 2050: 2100}
+
 # Generator and profile name in gens.csv / profiles.csv; Cd1 marks a candidate unit for the uploader.
 GENERATOR_NAME = "CH_RES_Wind_Cd1_cat{cf_bin_number}_{node_id}"
 

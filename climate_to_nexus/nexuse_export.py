@@ -22,7 +22,7 @@ import xarray as xr
 
 from climate_to_nexus.column_map import apply_db_format_gens, apply_db_format_profiles
 from climate_to_nexus.config import PipelineConfig
-from climate_to_nexus.constants import GENERATOR_NAME, HOURS_PER_YEAR, NODE_NC_PREFIX
+from climate_to_nexus.constants import GENERATOR_NAME, HOURS_PER_YEAR, NEXUS_END_YEARS, NODE_NC_PREFIX
 from climate_to_nexus.node_aggregation import get_node_nc_files
 
 
@@ -34,7 +34,6 @@ from climate_to_nexus.node_aggregation import get_node_nc_files
 # Rows of the nexus-e cost tables used for onshore wind; size "" = the rows without a size class.
 COST_TECHNOLOGY = "WindOn"
 COST_SIZE       = ""
-DEFAULT_END_YEAR_SPAN   = 9
 
 
 # =============================================================================
@@ -343,13 +342,12 @@ def generate_new_gens_rows(
 # Year helpers
 # =============================================================================
 
-def _build_year_pairs(nexus_years: list[int], end_years: dict[str | int, int]) -> list[tuple[int, int]]:
-    """Return (start year, end year) per Nexus-E year; the end year defaults to start + DEFAULT_END_YEAR_SPAN."""
-    pairs = []
-    for nexus_year in sorted(set(nexus_years)):
-        end = end_years.get(str(nexus_year), end_years.get(nexus_year, nexus_year + DEFAULT_END_YEAR_SPAN))
-        pairs.append((int(nexus_year), int(end)))
-    return pairs
+def _build_year_pairs(nexus_years: list[int]) -> list[tuple[int, int]]:
+    """Return (start year, end year) per Nexus-E year from NEXUS_END_YEARS; raise for a year without end year."""
+    missing = sorted(set(nexus_years) - NEXUS_END_YEARS.keys())
+    if missing:
+        raise ValueError(f"No end year in NEXUS_END_YEARS for Nexus-E years: {missing}")
+    return [(int(nexus_year), NEXUS_END_YEARS[nexus_year]) for nexus_year in sorted(set(nexus_years))]
 
 
 # =============================================================================
@@ -480,7 +478,7 @@ def main(config: PipelineConfig) -> None:
     )
 
     # --- End-year mapping ---
-    year_pairs_list = _build_year_pairs(nexus_years, {})
+    year_pairs_list = _build_year_pairs(nexus_years)
     year_pairs_map  = {start: (start, end) for start, end in year_pairs_list}
     logging.info(f"Year ranges: {year_pairs_list}")
 

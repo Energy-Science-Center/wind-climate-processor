@@ -177,19 +177,17 @@ class TestGenerateNewGensRows:
 
 
 class TestBuildYearPairs:
-    def test_default_end_year_is_start_plus_nine(self):
+    def test_end_years_follow_the_nexus_pathway_rule(self):
         # Act
-        pairs = _build_year_pairs([2040, 2030, 2030], {})
+        pairs = _build_year_pairs([2050, 2040, 2030, 2030])
 
         # Assert
-        assert pairs == [(2030, 2039), (2040, 2049)]
+        assert pairs == [(2030, 2039), (2040, 2049), (2050, 2100)]
 
-    def test_configured_end_year_is_used(self):
-        # Act
-        pairs = _build_year_pairs([2050], {"2050": 2100})
-
-        # Assert
-        assert pairs == [(2050, 2100)]
+    def test_year_without_end_year_raises(self):
+        # Act / Assert
+        with pytest.raises(ValueError):
+            _build_year_pairs([2035])
 
 
 class TestGetNexusYears:
