@@ -116,8 +116,7 @@ class PipelineConfig:
     @property
     def voronoi_shp_dir(self) -> Path:
         """Folder with the Voronoi shapefile of the strgrid nodes."""
-        # The shapefile folder on disk is still spelt "strgird"; see REFACTOR_PLAN.md D6.
-        return self.strgrid_folder / f"strgird{self.strgrid_year}_shp"
+        return self.strgrid_folder / f"strgrid{self.strgrid_year}_shp"
 
     @property
     def capacity_factor_year_dir(self) -> Path:

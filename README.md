@@ -28,7 +28,7 @@ pip install -r requirements-dev.txt   # only for the tests
 | WindTopo historical GeoTIFFs | `[paths] wind_historical_tif_dir` | any `.tif` with `_YYYYMMDDHH_YYYYMMDDHH_` timestamps in the name |
 | WindTopo mask (extent of Switzerland) | `[paths] windtopo_mask` | one of the WindTopo GeoTIFFs |
 | Placement masks | `[paths] placement_masks_dir` | any `.tif` / `.tiff` in EPSG:4326 |
-| Strategic grid | `[paths] strgrid_dir` | `strgird{year}/nodeCodes_strgrid{year}.xlsx` and `strgird{year}/strgird{year}_shp/*.shp` (folder names spelt `strgird`) |
+| Strategic grid | `[paths] strgrid_dir` | `strgrid{year}/nodeCodes_strgrid{year}.xlsx` and `strgrid{year}/strgrid{year}_shp/*.shp` |
 | Nexus-E generator template | `[paths] gens_template` | any `.csv` (semicolon-delimited) |
 | Municipality shapefile | `[paths] municipalities_shp` | any `.shp` |
 | Wind cost data | `[costs] data_dir` | `investment_costs.csv`, `annualization_parameters.csv`, `FOM_costs.csv`, `currency_conversion.csv` of nexus-e-framework (`update_inv_costs/cost_data`, as on `master`) |

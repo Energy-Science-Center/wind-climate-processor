@@ -55,7 +55,7 @@ class TestGetConfig:
 
         # Assert
         assert config.node_codes_file == Path("data/strgrid_dir/strgrid2040/nodeCodes_strgrid2040.xlsx")
-        assert config.voronoi_shp_dir == Path("data/strgrid_dir/strgrid2040/strgird2040_shp")
+        assert config.voronoi_shp_dir == Path("data/strgrid_dir/strgrid2040/strgrid2040_shp")
         assert config.node_nc_output_dir == Path("data/node_nc_dir/strgrid2040")
 
     def test_year_source_override_replaces_only_existing_nexus_years(self):
