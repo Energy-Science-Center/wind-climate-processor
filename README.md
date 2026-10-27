@@ -393,37 +393,7 @@ Converts the node NetCDFs into the two CSV files of the Nexus-E database. `profi
 
 ---
 
-## 7. Analysis & Plots (`run_analysis.py`)
-
-A separate entry point for analyses and QC plots of the pipeline outputs. It reads paths, RCPs, `year_map` and the turbine from the pipeline playlist; `modules_playlist/run_analysis.toml` only switches the analyses on. Run from the repo root:
-
-```bash
-python run_analysis.py
-# or for another pipeline playlist:
-python run_analysis.py --config modules_playlist/run_pipeline_small.toml
-```
-
-All outputs are written to `{analysis_output_dir}/{analysis_name}/`. Toggle analyses in `[run]`:
-
-```toml
-[run]
-coarse_wind_annual_maps  = false   # annual mean/min/max TIFs of raw 11 km climate wind per RCP/year
-historical_wind_maps     = false   # annual mean/min/max TIFs of WindTopo historical wind
-downscaled_wind_maps     = false   # annual mean/min/max TIFs of bias-corrected wind per RCP/year
-downscaling_bias_check   = false   # ECDF/Q-Q PNG + calibration/CDF comparison PNGs
-cf_annual_maps           = false   # annual mean CF TIFs at 265 m per RCP/year
-cf_boxplots              = false   # PNG boxplots of grid-cell CF distribution per RCP/year
-cf_spatial_comparison    = false   # SVG side-by-side map rcp26 vs rcp85
-cf_dashboard             = false   # interactive Dash app (blocks; open http://127.0.0.1:8053)
-turbine_annual_cf        = false   # Excel per-turbine annual CF + energy
-turbine_annual_wind      = false   # Excel + PNG scatter/timeseries per-turbine wind
-```
-
-The capacity factors of the turbine analyses use the same smoothed power curve as Stage 2. `cf_dashboard` needs the package `dash`, which is not in `requirements.txt`.
-
----
-
-## 8. Important Notes
+## 7. Important Notes
 
 - **Wind speed must be at 100 m.** No height extrapolation is applied. `extrapolate_wind_speed()` in `climate_to_nexus/power_curves.py` can be used if your input is at a different height.
 - **Units:** wind speed in m/s; capacity factors are 0–1 (normalised, not MW); `profiles.csv` values are in MWh (CF × installed capacity in MW).
