@@ -1,40 +1,20 @@
 """
-Module: wind_turbine_placement_climate
+Stage 3: turbine placement on the placement masks.
+
 Author: Jara Spaete
-Created: 2026-03-12
 
-Description:
-Places wind turbines on combined land-use masks using per-RCP climate mean CF TIFs.
-
-Follows the same class-based structure as wind_turbine_placement_v2 in s2z_BIO2NexusE.
-
-Key differences from s2z_BIO2NexusE:
-- CF raster is derived from climate capacity factor NC datasets (one mean TIF per RCP),
-  not the historic WIND-TOPO TIF.
-- Switzerland crop extent is determined from the WindTopo mask TIF bounds
-  (no hardcoded bounding box).
-- No public acceptance overlay.
-- Processes all RCP scenarios defined in config.
-- Masks are loaded from s2z_BIO2NexusE combined_masks folder.
-
-Data flow (per RCP):
-1. Derive Switzerland bounding box from WindTopo mask TIF.
-2. Load capacity factor NC (zarr fallback), crop to CH extent, compute
-   temporal mean CF, save as GeoTIFF (skipped if TIF already exists).
-3. Reproject mean CF TIF to EPSG:2056.
-4. For each mask .tif in placement_masks_dir:
-   a. Align mask to CF raster grid.
-   b. Filter cells by CF threshold.
-   c. Greedy turbine placement (KDTree, min distance).
-   d. Spatial-join to municipalities.
-   e. Save GeoJSON + per-mask validation Excel.
-5. Save combined validation Excel for the RCP.
-
-Configuration: modules_playlist/wind_turbine_placement.toml
+Per RCP, the temporal mean capacity factor is written as a GeoTIFF and resampled to the grid of the
+placement masks; the RCPs are then averaged, so the turbines are placed once for all scenarios.
+Per mask, cells inside the mask and the WindTopo extent with a mean CF of at least
+placement_cf_threshold are taken in order of decreasing CF; a turbine is accepted if it is at least
+placement_min_distance_m from every placed turbine. Writes combined/turbine_placement_{mask}.geojson
+and a validation Excel per municipality.
 """
 
-import os
 import logging
+import math
+import os
+from collections import defaultdict
 import numpy as np
 import pandas as pd
 import geopandas as gpd
@@ -44,33 +24,31 @@ from rasterio.enums import Resampling
 from pathlib import Path
 from pyproj import Transformer
 from shapely.geometry import Point
-from scipy.spatial import KDTree
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
-try:
-    import tomllib          # Python 3.11+
-except ModuleNotFoundError:
-    import tomli as tomllib  # pip install tomli
+from climate_to_nexus.capacity_factors import read_capacity_factors
+from climate_to_nexus.cached_files import check_cached_file, write_tif_cache_settings
+from climate_to_nexus.config import PipelineConfig
+from climate_to_nexus.constants import (
+    CF_BIN_DISPLAY_LABELS,
+    CF_BIN_EDGES,
+    CF_MEAN_MASK_GRID_TIF_FILE_NAME,
+    CF_MEAN_TIF_FILE_NAME,
+    COMBINED_PLACEMENT_NAME,
+    HOURS_PER_YEAR,
+    TURBINE_PLACEMENT_FILE_NAME,
+    get_cf_bin,
+)
+from climate_to_nexus.switzerland_extent import crop_to_bounds, read_windtopo_bounds
 
 
 # =============================================================================
 # Configuration
 # =============================================================================
 
-def _deep_merge(base: dict, overrides: dict) -> dict:
-    """Recursively merge overrides into base (in-place). Returns base."""
-    for k, v in overrides.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
-            _deep_merge(base[k], v)
-        else:
-            base[k] = v
-    return base
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(levelname)s - %(message)s",
-)
+# Time steps per chunk of the temporal mean of the CF NetCDF (memory only, no effect on the result).
+CF_MEAN_TIME_CHUNK_SIZE = 500
 
 
 # =============================================================================
@@ -88,70 +66,50 @@ class WindTurbinePlacement:
        assignment, GeoJSON output and validation report.
 
     Example:
-        >>> processor = WindTurbinePlacement()
-        >>> processor.process()
+        >>> WindTurbinePlacement(config).process()
     """
 
-    def __init__(self):
-        self.config = {}
+    def __init__(self, config: PipelineConfig) -> None:
+        self.config = config
         self.gdf_municipalities: Optional[gpd.GeoDataFrame] = None
         self.wind_raster: Optional[xr.DataArray] = None
         self.windtopo_valid_mask: Optional[xr.DataArray] = None
         self.all_gdfs: List[gpd.GeoDataFrame] = []
         self.all_summaries: List[pd.DataFrame] = []
-        cf_bins_cfg = self.config.get("cf_bins", {})
-        self.cf_bin_edges = cf_bins_cfg.get("edges", [0, 0.15, 0.2, 0.25, 0.3, 1])
-        self.cf_bin_display_labels = cf_bins_cfg.get(
-            "display_labels", ["cf < 0.15", "0.15-0.2", "0.2-0.25", "0.25-0.3", "≥ 0.3"]
-        )
+        self.cf_bin_edges = list(CF_BIN_EDGES)
+        self.cf_bin_display_labels = list(CF_BIN_DISPLAY_LABELS)
         logging.info("Initialized WindTurbinePlacement processor")
 
     def process(self) -> None:
         """Run the complete pipeline for all configured RCP scenarios."""
-        rcp_scenarios = self.config.get("processing", {}).get("scenarios", ["rcp26"])
-        combined_rcp_cf = self.config.get("processing", {}).get("combined_rcp_cf", False)
+        rcps = self.config.processing.rcps
 
         self._load_municipalities()
         self._validate_mask_configuration()
         self._load_windtopo_data_mask()
 
-        if combined_rcp_cf:
-            logging.info("=" * 70)
-            logging.info("combined_rcp_cf=true: running combined placement only")
-            logging.info("=" * 70)
-            self._process_combined_placement(rcp_scenarios)
-        else:
-            for rcp in rcp_scenarios:
-                logging.info("=" * 70)
-                logging.info(f"Processing RCP: {rcp}")
-                logging.info("=" * 70)
-
-                self.all_gdfs = []
-                self.all_summaries = []
-
-                self._create_output_directories(rcp)
-                cf_tif_path = self._get_or_prepare_climate_cf_tif(rcp)
-                cf_tif_path = self._get_or_prepare_resampled_cf_tif(rcp, cf_tif_path)
-                self.wind_raster = self._load_wind_raster(cf_tif_path)
-                self._process_all_masks(rcp)
-                self._save_combined_validation(rcp)
+        self._process_combined_placement(rcps)
 
         logging.info("=" * 70)
         logging.info("All RCP scenarios complete!")
         logging.info("=" * 70)
 
-    def _process_combined_placement(self, rcp_scenarios: List[str]) -> None:
+    def _process_combined_placement(self, rcps: List[str]) -> None:
         """
         Average the resampled CF TIFs across all RCP scenarios, run turbine
         placement on the result, and save outputs under the 'combined' label.
         """
-        cf_mean_dir = Path(self.config["paths"]["climate_cf_mean_tif_dir"])
-        combined_tif = cf_mean_dir / "climate_cf_mean_combined_resampled.tif"
+        cf_mean_dir = Path(self.config.paths.capacity_factor_mean_tif_dir)
+        combined_tif = cf_mean_dir / CF_MEAN_MASK_GRID_TIF_FILE_NAME.format(rcp=COMBINED_PLACEMENT_NAME)
 
-        if not combined_tif.exists():
+        combined_settings = {
+            "rcps": ",".join(rcps),
+            **{f"source_{rcp}": str(self._get_cf_mean_settings(rcp)) for rcp in rcps},
+        }
+        if not check_cached_file(combined_tif, combined_settings, self.config.processing.recompute_cached_files):
             logging.info("Building combined (averaged) CF TIF ...")
             arrays = []
-            for rcp in rcp_scenarios:
+            for rcp in rcps:
                 # Guarantee each per-RCP resampled TIF exists
                 raw = self._get_or_prepare_climate_cf_tif(rcp)
                 resampled = self._get_or_prepare_resampled_cf_tif(rcp, raw)
@@ -161,42 +119,43 @@ class WindTurbinePlacement:
             if len(arrays) == 1:
                 da_combined = arrays[0]
             else:
-                import xarray as xr
                 da_combined = xr.concat(arrays, dim="rcp").mean(dim="rcp")
                 da_combined = da_combined.rio.write_crs(arrays[0].rio.crs)
 
             cf_mean_dir.mkdir(parents=True, exist_ok=True)
             da_combined.rio.to_raster(str(combined_tif))
+            write_tif_cache_settings(combined_tif, combined_settings)
             logging.info(f"Saved combined CF TIF: {combined_tif}")
         else:
             logging.info(f"Using existing combined CF TIF: {combined_tif}")
 
         self.all_gdfs = []
         self.all_summaries = []
-        self._create_output_directories("combined")
+        self._create_output_directories(COMBINED_PLACEMENT_NAME)
         self.wind_raster = self._load_wind_raster(str(combined_tif))
-        self._process_all_masks("combined")
-        self._save_combined_validation("combined")
+        self._process_all_masks(COMBINED_PLACEMENT_NAME)
+        self._save_combined_validation(COMBINED_PLACEMENT_NAME)
 
     # =========================================================================
     # Setup
     # =========================================================================
 
     def _create_output_directories(self, rcp: str) -> None:
-        paths = self.config["paths"]
-        Path(os.path.join(paths["turbine_placement_geojson_dir"], rcp)).mkdir(parents=True, exist_ok=True)
-        Path(os.path.join(paths["turbine_placement_validation_dir"], rcp)).mkdir(parents=True, exist_ok=True)
+        """Create the GeoJSON and validation subfolders of one RCP (or "combined")."""
+        paths = self.config.paths
+        (paths.turbine_placement_geojson_dir / rcp).mkdir(parents=True, exist_ok=True)
+        (paths.turbine_placement_validation_dir / rcp).mkdir(parents=True, exist_ok=True)
         logging.info(f"Output directories ready for {rcp}")
  
     def _load_municipalities(self) -> None:
-        gdf_path = self.config["paths"]["municipalities_shp"]
+        """Read the municipality shapefile into self.gdf_municipalities."""
+        gdf_path = self.config.paths.municipalities_shp
         self.gdf_municipalities = gpd.read_file(gdf_path)
         logging.info(f"Loaded {len(self.gdf_municipalities)} municipalities")
 
     def _validate_mask_configuration(self) -> None:
-        placement_masks_dir = self.config.get("paths", {}).get("placement_masks_dir")
-        if not placement_masks_dir:
-            raise ValueError("masks.placement_masks_dir not defined in config")
+        """Raise if placement_masks_dir is missing or holds no mask TIF."""
+        placement_masks_dir = self.config.paths.placement_masks_dir
         folder_path = Path(placement_masks_dir)
         if not folder_path.exists():
             raise FileNotFoundError(f"placement_masks_dir not found: {placement_masks_dir}")
@@ -207,14 +166,10 @@ class WindTurbinePlacement:
 
     def _load_windtopo_data_mask(self) -> None:
         """
-        If masks.use_windtopo_data_mask is true, load the WindTopo mask TIF directly.
-        Pixels that are NaN in the TIF are excluded from turbine placement.
+        Load the WindTopo mask TIF; pixels that are NaN in it are excluded from turbine placement.
         The mask is stored in EPSG:4326 to match the wind raster.
         """
-        if not self.config.get("paths", {}).get("use_windtopo_data_mask", True):
-            return
-
-        mask_tif_path = self.config["paths"]["wind_topo_mask"]
+        mask_tif_path = self.config.paths.windtopo_mask
         logging.info(f"Building WindTopo data mask from: {mask_tif_path}")
 
         da = rxr.open_rasterio(mask_tif_path, masked=True).isel(band=0, drop=True)
@@ -233,86 +188,28 @@ class WindTurbinePlacement:
     # Climate CF TIF preparation
     # =========================================================================
 
-    def _get_windtopo_bounds(self) -> Tuple[float, float, float, float]:
-        """
-        Read WindTopo mask TIF bounds to derive the Switzerland bounding box.
-
-        Returns:
-            (lat_min, lat_max, lon_min, lon_max) with a 0.1° buffer.
-        """
-        path = self.config["paths"]["wind_topo_mask"]
-        logging.info(f"Reading WindTopo bounds from: {path}")
-        da = rxr.open_rasterio(path, masked=True)
-        if da.rio.crs is None:
-            da = da.rio.write_crs("EPSG:4326")
-        elif da.rio.crs.to_epsg() != 4326:
-            da = da.rio.reproject("EPSG:4326")
-        left, bottom, right, top = da.rio.bounds()
-
-        buf = 0.1
-        bounds = (bottom - buf, top + buf, left - buf, right + buf)
-        logging.info(
-            f"WindTopo bounds (buffered): lat=[{bounds[0]:.3f}, {bounds[1]:.3f}]"
-            f"  lon=[{bounds[2]:.3f}, {bounds[3]:.3f}]"
-        )
-        return bounds
-
-    @staticmethod
-    def _bbox_crop(
-        da: xr.DataArray,
-        lat_bounds: Tuple[float, float],
-        lon_bounds: Tuple[float, float],
-    ) -> xr.DataArray:
-        """Crop DataArray to bounding box, handling ascending or descending lat."""
-        lat_min, lat_max = min(lat_bounds), max(lat_bounds)
-        lon_min, lon_max = min(lon_bounds), max(lon_bounds)
-        lats = da["lat"].values
-        if lats[0] > lats[-1]:  # descending
-            da = da.sel(lat=slice(lat_max, lat_min), lon=slice(lon_min, lon_max))
-        else:
-            da = da.sel(lat=slice(lat_min, lat_max), lon=slice(lon_min, lon_max))
-        return da
-
     def _compute_climate_cf_mean_tif(self, rcp: str, out_tif_path: str) -> None:
         """
-        Load climate capacity factor NC for *rcp* (zarr fallback), crop to Switzerland,
+        Load climate capacity factor NC for *rcp*, crop to Switzerland,
         compute temporal mean, and save as a GeoTIFF.
         """
-        paths = self.config["paths"]
-        cf_dir = paths["wind_capacity_factor_dir"]
-        nc_path = os.path.join(cf_dir, f"wind_power_{rcp}.nc")
-        zarr_path = os.path.join(cf_dir, f"wind_power_{rcp}.zarr")
-
         logging.info(f"[compute_climate_cf_mean_tif] rcp={rcp}")
         logging.info(f"  output: {out_tif_path}")
 
         # 1. Bounds from WindTopo NC
-        lat_min, lat_max, lon_min, lon_max = self._get_windtopo_bounds()
+        bounds = read_windtopo_bounds(self.config.paths.windtopo_mask)
 
         # 2. Open lazily
-        if os.path.exists(nc_path):
-            logging.info(f"  nc:   {nc_path}")
-            ds = xr.open_dataset(nc_path, chunks={})
-        else:
-            logging.info(f"  zarr: {zarr_path}")
-            ds = xr.open_zarr(zarr_path, chunks={})
-        var_name = list(ds.data_vars)[0]
-        da = ds[var_name]
+        da = read_capacity_factors(self.config, rcp)
         logging.info(f"  Dataset shape: {da.shape}")
 
         # 3. Crop to Switzerland
-        da = self._bbox_crop(da, (lat_min, lat_max), (lon_min, lon_max))
+        da = crop_to_bounds(da, bounds)
         logging.info(f"  Shape after crop: {da.shape}")
 
-        # 4. Optionally restrict to a single year
-        single_year = self.config.get("processing", {}).get("single_year")
-        if single_year is not None:
-            da = da.sel(time=da["time"].dt.year == single_year)
-            logging.info(f"  single_year={single_year}: {len(da['time'])} time steps")
-
-        # 5. Temporal mean over all years — computed in time-chunks to show progress
+        # 4. Temporal mean over all years — computed in time-chunks to show progress
         n_time = da.sizes["time"]
-        chunk_size = self.config.get("processing", {}).get("temporal_mean_chunk_size", 500)
+        chunk_size = CF_MEAN_TIME_CHUNK_SIZE
         n_chunks = (n_time + chunk_size - 1) // chunk_size
         logging.info(
             f"  Computing temporal mean over {n_time} time steps "
@@ -323,7 +220,7 @@ class WindTurbinePlacement:
         for i in range(n_chunks):
             t0 = i * chunk_size
             t1 = min(t0 + chunk_size, n_time)
-            logging.info(f"  Chunk {i + 1}/{n_chunks}: time steps {t0}–{t1 - 1}")
+            logging.info(f"  Chunk {i + 1}/{n_chunks}: time steps {t0}-{t1 - 1}")
             chunk = da.isel(time=slice(t0, t1)).mean("time").compute()
             chunk_sums.append(chunk * (t1 - t0))
             chunk_counts.append(t1 - t0)
@@ -340,22 +237,19 @@ class WindTurbinePlacement:
 
     def _get_or_prepare_resampled_cf_tif(self, rcp: str, mean_tif_path: str) -> str:
         """Resample the CF TIF to the resolution of the placement masks."""
-        cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
-        resampled_tif = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}_resampled.tif")
+        cf_mean_dir = self.config.paths.capacity_factor_mean_tif_dir
+        resampled_tif = os.path.join(cf_mean_dir, CF_MEAN_MASK_GRID_TIF_FILE_NAME.format(rcp=rcp))
 
-        if os.path.exists(resampled_tif):
+        if check_cached_file(Path(resampled_tif), self._get_cf_mean_settings(rcp),
+                             self.config.processing.recompute_cached_files):
             logging.info(f"Using existing resampled CF TIF: {resampled_tif}")
             return resampled_tif
 
         # Pick any placement mask as resolution reference (all share the same grid)
-        placement_masks_dir = self.config["paths"]["placement_masks_dir"]
+        placement_masks_dir = self.config.paths.placement_masks_dir
         ref_paths = list(Path(placement_masks_dir).glob("*.tif")) + list(
             Path(placement_masks_dir).glob("*.tiff")
         )
-        if not ref_paths:
-            logging.warning("No placement mask found for resolution reference — skipping resample")
-            return mean_tif_path
-
         ref_path = ref_paths[0]
         logging.info(f"Resampling CF TIF to placement mask resolution (ref: {ref_path.name})")
 
@@ -371,6 +265,7 @@ class WindTurbinePlacement:
 
         da_resampled = da.rio.reproject_match(ref_mask, resampling=Resampling.average)
         da_resampled.rio.to_raster(resampled_tif)
+        write_tif_cache_settings(Path(resampled_tif), self._get_cf_mean_settings(rcp))
         logging.info(
             f"Saved resampled CF TIF: {resampled_tif}  "
             f"(resolution: {da_resampled.rio.resolution()})"
@@ -384,19 +279,28 @@ class WindTurbinePlacement:
         reprojected to EPSG:4326 and used directly — the hourly NC/Zarr files
         are not touched.
         """
-        cf_mean_dir = self.config["paths"]["climate_cf_mean_tif_dir"]
-        mean_tif    = os.path.join(cf_mean_dir, f"climate_cf_mean_{rcp}.tif")
+        cf_mean_dir = self.config.paths.capacity_factor_mean_tif_dir
+        mean_tif    = os.path.join(cf_mean_dir, CF_MEAN_TIF_FILE_NAME.format(rcp=rcp))
 
-        if not os.path.exists(mean_tif):
-            wind_atlas_tif = self.config.get("paths", {}).get("wind_atlas_cf_tif")
+        settings = self._get_cf_mean_settings(rcp)
+        if not check_cached_file(Path(mean_tif), settings, self.config.processing.recompute_cached_files):
+            wind_atlas_tif = self.config.paths.wind_atlas_cf_tif
             if wind_atlas_tif:
-                logging.info(f"wind_atlas_cf_tif set — using: {wind_atlas_tif}")
+                logging.info(f"wind_atlas_cf_tif set - using: {wind_atlas_tif}")
                 self._prepare_wind_atlas_cf_tif(wind_atlas_tif, mean_tif)
             else:
-                logging.info(f"Mean TIF not found for {rcp} — computing from capacity factor NC...")
+                logging.info(f"Mean TIF not found for {rcp} - computing from capacity factor NC...")
                 self._compute_climate_cf_mean_tif(rcp, mean_tif)
+            write_tif_cache_settings(Path(mean_tif), settings)
 
         return mean_tif
+
+    def _get_cf_mean_settings(self, rcp: str) -> dict[str, str]:
+        """Return the settings the mean CF TIF of one RCP depends on (recorded in its tags)."""
+        if self.config.paths.wind_atlas_cf_tif:
+            return {"wind_atlas_cf_tif": self.config.paths.wind_atlas_cf_tif.as_posix()}
+        return {"turbine_type": self.config.processing.turbine_type,
+                "climate_years": ",".join(str(year) for year in self.config.get_climate_years(rcp))}
 
     def _prepare_wind_atlas_cf_tif(self, src_tif: str, out_tif: str) -> None:
         """Reproject the wind atlas annual CF TIF to EPSG:4326 and save it.
@@ -468,16 +372,26 @@ class WindTurbinePlacement:
         grid_cells = grid_cells[sorted_idx]
         cf_values = cf_values[sorted_idx]
 
-        placed = []
-        kdtree = None
+        if min_distance <= 0:
+            return [(point[0], point[1], cf) for point, cf in zip(grid_cells, cf_values)]
 
+        # Placed turbines by square cell of side min_distance: a turbine closer than min_distance
+        # to a site lies in the site's cell or one of the 8 neighbouring cells.
+        placed = []
+        placed_by_cell: dict[tuple[int, int], list[tuple[float, float]]] = defaultdict(list)
         for point, cf in zip(grid_cells, cf_values):
-            if kdtree is not None and min_distance > 0:
-                dist, _ = kdtree.query(np.array([point]), k=1)
-                if dist[0] < min_distance:
-                    continue
-            placed.append((point[0], point[1], cf))
-            kdtree = KDTree(np.array([(p[0], p[1]) for p in placed]))
+            x, y = point[0], point[1]
+            cell_x, cell_y = math.floor(x / min_distance), math.floor(y / min_distance)
+            too_close = any(
+                math.sqrt((x - placed_x) ** 2 + (y - placed_y) ** 2) < min_distance
+                for neighbour_x in (cell_x - 1, cell_x, cell_x + 1)
+                for neighbour_y in (cell_y - 1, cell_y, cell_y + 1)
+                for placed_x, placed_y in placed_by_cell.get((neighbour_x, neighbour_y), ())
+            )
+            if too_close:
+                continue
+            placed.append((x, y, cf))
+            placed_by_cell[(cell_x, cell_y)].append((x, y))
 
         return placed
 
@@ -486,49 +400,39 @@ class WindTurbinePlacement:
     # =========================================================================
 
     def _process_all_masks(self, rcp: str) -> None:
-        """Process every .tif file found in placement_masks_dir (one in test mode)."""
-        folder_path = Path(self.config["paths"]["placement_masks_dir"])
+        """Process every .tif file in placement_masks_dir, or only the masks named in placement_masks."""
+        folder_path = Path(self.config.paths.placement_masks_dir)
         tif_files = sorted(
             list(folder_path.glob("*.tif")) + list(folder_path.glob("*.tiff"))
         )
-        allowed_masks = self.config.get("processing", {}).get("placement_masks")
+        allowed_masks = self.config.processing.placement_masks  # single_mask is resolved into this list
         if allowed_masks:
             tif_files = [f for f in tif_files if f.stem in allowed_masks]
             logging.info(f"placement_masks filter: {len(tif_files)} mask(s) selected")
-        elif self.config.get("processing", {}).get("single_mask", False):
-            tif_files = tif_files[:1]
-            logging.info(f"single_mask=true: processing only {tif_files[0].name if tif_files else 'none'}")
         for tif_file in tif_files:
             mask_name = tif_file.stem
             gdf_placed, df_summary = self._process_mask(mask_name, str(tif_file))
-            if gdf_placed is not None:
-                self.all_gdfs.append(gdf_placed)
-                self.all_summaries.append(df_summary)
-                self._save_geojson(mask_name, rcp, gdf_placed)
+            self.all_gdfs.append(gdf_placed)
+            self.all_summaries.append(df_summary)
+            self._save_geojson(mask_name, rcp, gdf_placed)
 
     def _process_mask(
         self, mask_name: str, mask_path: str
-    ) -> Tuple[Optional[gpd.GeoDataFrame], Optional[pd.DataFrame]]:
+    ) -> Tuple[gpd.GeoDataFrame, pd.DataFrame]:
         """Load one mask, place turbines, assign municipalities, return results."""
         logging.info("\n" + "=" * 70)
         logging.info(f"Processing mask: {mask_name}")
         logging.info("=" * 70)
 
-        if not os.path.exists(mask_path):
-            logging.error(f"Mask file not found: {mask_path}")
-            return None, None
-
         mask_da = self._load_mask_raster(mask_path, self.wind_raster)
         grid_cells, cf_values = self._extract_valid_cells(mask_da)
 
         if len(grid_cells) == 0:
-            logging.warning(f"No valid cells for {mask_name}")
-            return None, None
+            raise ValueError(f"Mask {mask_name} has no cell with CF data inside the mask")
 
         placed = self._place_and_report(grid_cells, cf_values, mask_name)
         if not placed:
-            logging.warning(f"No turbines placed for {mask_name}")
-            return None, None
+            raise ValueError(f"No turbines placed for mask {mask_name}")
 
         gdf_placed = self._build_placement_gdf(placed)
         gdf_placed, df_summary = self._validate_placement(gdf_placed, mask_name)
@@ -552,7 +456,7 @@ class WindTurbinePlacement:
         points = np.column_stack([xs, ys])
 
         logging.info(f"Valid cells before CF filter: {len(points)}")
-        cf_threshold = self.config["processing"].get("CF_threshold", 0.12)
+        cf_threshold = self.config.processing.placement_cf_threshold
         ok = cf_values >= cf_threshold
         points, cf_values = points[ok], cf_values[ok]
         logging.info(f"Valid cells after CF >= {cf_threshold}: {len(points)}")
@@ -561,13 +465,14 @@ class WindTurbinePlacement:
     def _place_and_report(
         self, grid_cells: np.ndarray, cf_values: np.ndarray, mask_name: str
     ) -> List[Tuple[float, float, float]]:
+        """Place turbines on the candidate cells (lon/lat) and return them as (lon, lat, cf); logs the energy."""
         # grid_cells are lon/lat (EPSG:4326 degrees) — project to EPSG:2056 so
         # KDTree distances are in metres and distance_threshold_m is meaningful
         to_2056 = Transformer.from_crs("EPSG:4326", "EPSG:2056", always_xy=True)
         xs_m, ys_m = to_2056.transform(grid_cells[:, 0], grid_cells[:, 1])
         grid_cells_m = np.column_stack([xs_m, ys_m])
 
-        min_dist = self.config["processing"].get("distance_threshold_m", 500)
+        min_dist = self.config.processing.placement_min_distance_m
         placed_m = self._place_turbines_greedy(grid_cells_m, cf_values, min_dist)
         logging.info(f"Turbines placed: {len(placed_m)}")
 
@@ -578,14 +483,15 @@ class WindTurbinePlacement:
             for x, y, cf in placed_m
         ]
 
-        cap_mw = self.config["processing"].get("turbine_capacity_MW", 2.35)
-        twh = sum(cf for _, _, cf in placed) * cap_mw * 8760 / 1e6
+        cap_mw = self.config.processing.turbine_capacity_mw
+        twh = sum(cf for _, _, cf in placed) * cap_mw * HOURS_PER_YEAR / 1e6
         logging.info(f"Est. annual generation for '{mask_name}': {twh:.3f} TWh")
         return placed
 
     def _build_placement_gdf(
         self, placed: List[Tuple[float, float, float]]
     ) -> gpd.GeoDataFrame:
+        """Return the placed turbines as points with their mean CF (column cf_value)."""
         return gpd.GeoDataFrame(
             {"cf_value": [cf for _, _, cf in placed]},
             geometry=[Point(x, y) for x, y, _ in placed],
@@ -621,9 +527,9 @@ class WindTurbinePlacement:
             .reset_index()
         )
         df_summary["mask"] = mask_name
-        cap_mw = self.config["processing"].get("turbine_capacity_MW", 2.35)
+        cap_mw = self.config.processing.turbine_capacity_mw
         df_summary["P_MW"] = df_summary["N"] * cap_mw
-        df_summary["E_GWh"] = df_summary["N"] * df_summary["cf_mean"] * 8760 * cap_mw / 1e3
+        df_summary["E_GWh"] = df_summary["N"] * df_summary["cf_mean"] * HOURS_PER_YEAR * cap_mw / 1e3
 
         logging.info(f"Validation: {len(df_summary)} municipalities with turbines")
         return gdf_placed, df_summary
@@ -635,31 +541,20 @@ class WindTurbinePlacement:
     def _save_geojson(
         self, mask_name: str, rcp: str, gdf_placed: gpd.GeoDataFrame
     ) -> None:
-        out_dir = os.path.join(self.config["paths"]["turbine_placement_geojson_dir"], rcp)
-        path = os.path.join(out_dir, f"turbine_placement_{mask_name}.geojson")
+        """Write the turbines of one mask to turbine_placement_{mask_name}.geojson in the subfolder rcp."""
+        out_dir = os.path.join(self.config.paths.turbine_placement_geojson_dir, rcp)
+        path = os.path.join(out_dir, TURBINE_PLACEMENT_FILE_NAME.format(mask_name=mask_name))
         gdf_placed.to_file(path, driver="GeoJSON")
         logging.info(f"Saved GeoJSON: {path}")
 
-    def _save_validation(
-        self, mask_name: str, rcp: str, df_summary: pd.DataFrame
-    ) -> None:
-        out_dir = os.path.join(self.config["paths"]["turbine_placement_validation_dir"], rcp)
-        path = os.path.join(out_dir, f"validation_{mask_name}.xlsx")
-        df_summary.to_excel(path, index=False)
-        logging.info(f"Saved validation: {path}")
-
     def _save_combined_validation(self, rcp: str) -> None:
+        """Write the per-municipality and per-CF-range summary of all masks to one Excel file."""
         if not self.all_summaries:
             return
         df = pd.concat(self.all_summaries, ignore_index=True)
 
         # CF range column on the municipality-level cf_mean
-        df["cf_range"] = pd.cut(
-            df["cf_mean"],
-            bins=self.cf_bin_edges,
-            labels=self.cf_bin_display_labels,
-            right=True,
-        )
+        df["cf_range"] = get_cf_bin(df["cf_mean"], self.cf_bin_display_labels)
 
         # Grouped summary: one row per (mask, cf_range)
         df_grouped = (
@@ -672,7 +567,7 @@ class WindTurbinePlacement:
             .reset_index()
         )
 
-        out_dir = os.path.join(self.config["paths"]["turbine_placement_validation_dir"], rcp)
+        out_dir = os.path.join(self.config.paths.turbine_placement_validation_dir, rcp)
         path = os.path.join(
             out_dir, f"validation_all_masks_{datetime.now().strftime('%Y-%m-%d')}.xlsx"
         )
@@ -686,12 +581,6 @@ class WindTurbinePlacement:
 # Entry points
 # =============================================================================
 
-def main(overrides: dict = None):
-    processor = WindTurbinePlacement()
-    if overrides:
-        _deep_merge(processor.config, overrides)
-    processor.process()
-
-
-if __name__ == "__main__":
-    main()
+def main(config: PipelineConfig) -> None:
+    """Place turbines on every mask and write one GeoJSON per mask plus the validation Excel."""
+    WindTurbinePlacement(config).process()

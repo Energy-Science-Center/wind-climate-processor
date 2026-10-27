@@ -1,68 +1,33 @@
 """
-windtopo_nc_mean.py
+Stage 0: WindTopo observations as one NetCDF.
+
 Author: Jara Spaete
 
-Purpose:
-    Convert WindTopo 6-band GeoTIFF files to a NetCDF file and compute
-    the temporal mean as a GeoTIFF.  Used to verify whether the spatial
-    shift in the existing WindTopo NC originates from the TIF → NC step.
-
-Modes (controlled by [processing].full_year in the TOML):
-    full_year = true  → all TIFs concatenated into one NC, mean over all time steps
-    full_year = false → first TIF only (~6 h), for a quick shift check
-
-Pipeline:
-    1. Collect TIF files (1 or all, depending on test mode).
-    2. Reproject each to EPSG:4326, assign timestamps, concatenate.
-    3. Save concatenated DataArray as NetCDF.
-    4. Re-open NC, compute temporal mean, save as GeoTIFF.
-
-Configuration: modules_playlist/windtopo_nc.toml
+Reads the WindTopo GeoTIFFs (6 hourly bands each, ~265 m), reprojects them to EPSG:4326,
+concatenates them along time and writes WindTopo_windspeed_100m_res5x.nc (variable
+wind_speed_100m, m/s), the observational reference of Stage 1. A temporal mean GeoTIFF is
+written for visual checks only. With windtopo_full_year = false only the first TIF (6 hours)
+is read and the files get the suffix _test. Skipped if the NetCDF exists with the same settings.
 """
 
 import logging
 import os
 import re
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import List
 
 import pandas as pd
 import rioxarray
 import xarray as xr
 from rasterio.enums import Resampling
 
-try:
-    import tomllib          # Python 3.11+
-except ModuleNotFoundError:
-    import tomli as tomllib  # pip install tomli
-
-
-# =============================================================================
-# Config
-# =============================================================================
-
-def load_config(config_path: Optional[str] = None) -> Dict:
-    if config_path is None:
-        return {}
-    config_path = Path(config_path)
-    if not config_path.exists():
-        raise FileNotFoundError(f"Config not found: {config_path}")
-    with open(config_path, "rb") as f:
-        return tomllib.load(f)
-
+from climate_to_nexus.cached_files import check_cached_file, get_cache_attributes
+from climate_to_nexus.config import PipelineConfig
+from climate_to_nexus.constants import WIND_SPEED_VARIABLE, WINDTOPO_MEAN_TIF_FILE_NAME, WINDTOPO_NC_FILE_NAME
 
 # =============================================================================
 # Step 1 – TIF files → NC
 # =============================================================================
-
-def _deep_merge(base: dict, overrides: dict) -> dict:
-    for k, v in overrides.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
-            _deep_merge(base[k], v)
-        else:
-            base[k] = v
-    return base
-
 
 def _read_one_tif(tif_path: str) -> xr.DataArray:
     """
@@ -83,11 +48,11 @@ def _read_one_tif(tif_path: str) -> xr.DataArray:
     start_time = pd.to_datetime(match.group(1), format="%Y%m%d%H")
     times = pd.date_range(start=start_time, periods=6, freq="h")
     obs = obs.assign_coords(time=times)
-    obs.name = "historical_wind_speed"
+    obs.name = WIND_SPEED_VARIABLE
     return obs
 
 
-def tifs_to_nc(tif_paths: List[str], out_nc: str) -> None:
+def tifs_to_nc(tif_paths: List[str], out_nc: str, attributes: dict[str, str]) -> None:
     """
     Convert one or more 6-band WindTopo TIFs to a single NetCDF file.
     All TIFs are concatenated along the time dimension before writing.
@@ -104,7 +69,8 @@ def tifs_to_nc(tif_paths: List[str], out_nc: str) -> None:
 
     logging.info(f"  Combined shape: {wind.shape}")
 
-    ds = wind.to_dataset(name="historical_wind_speed")
+    ds = wind.to_dataset(name=WIND_SPEED_VARIABLE)
+    ds.attrs.update(attributes)
     ds["lat"].attrs.update(
         standard_name="latitude", long_name="latitude", units="degrees_north"
     )
@@ -113,18 +79,18 @@ def tifs_to_nc(tif_paths: List[str], out_nc: str) -> None:
     )
 
     # Remove _FillValue from attrs to avoid conflict with encoding
-    ds["historical_wind_speed"].attrs.pop("_FillValue", None)
+    ds[WIND_SPEED_VARIABLE].attrs.pop("_FillValue", None)
 
     Path(out_nc).parent.mkdir(parents=True, exist_ok=True)
     encoding = {
-        "historical_wind_speed": {
+        WIND_SPEED_VARIABLE: {
             "zlib": True,
             "complevel": 5,
             "dtype": "float32",
             "_FillValue": -9999.0,
         }
     }
-    logging.info(f"  Writing NC → {out_nc}")
+    logging.info(f"  Writing NC -> {out_nc}")
     ds.to_netcdf(out_nc, engine="netcdf4", encoding=encoding)
     logging.info("  NC saved.")
 
@@ -141,10 +107,10 @@ def nc_mean_to_tif(nc_path: str, out_tif: str) -> None:
     logging.info(f"[nc_mean_to_tif] Opening: {nc_path}")
 
     ds = xr.open_dataset(nc_path)
-    da = ds["historical_wind_speed"]
+    da = ds[WIND_SPEED_VARIABLE]
     logging.info(f"  Shape: {da.shape}  dims: {da.dims}")
 
-    logging.info("  Computing temporal mean …")
+    logging.info("  Computing temporal mean ...")
     da_mean = da.mean("time").compute()
     logging.info("  Done.")
 
@@ -154,37 +120,26 @@ def nc_mean_to_tif(nc_path: str, out_tif: str) -> None:
 
     Path(out_tif).parent.mkdir(parents=True, exist_ok=True)
     da_mean.rio.to_raster(out_tif)
-    logging.info(f"  Mean TIF saved → {out_tif}")
+    logging.info(f"  Mean TIF saved -> {out_tif}")
 
 
 # =============================================================================
 # Main
 # =============================================================================
 
-def main(overrides: dict = None, config_path: Optional[str] = None) -> None:
-    cfg = load_config(config_path)
-    if overrides:
-        _deep_merge(cfg, overrides)
+def main(config: PipelineConfig) -> None:
+    """Write the WindTopo NetCDF and its temporal mean TIF; skipped if the NetCDF exists."""
+    test_mode = not config.processing.windtopo_full_year
 
-    log_level = cfg.get("module", {}).get("log_level", "INFO")
-    logging.basicConfig(
-        level=getattr(logging, log_level),
-        format="%(asctime)s - %(levelname)s - %(message)s",
-    )
-
-    proc = cfg.get("processing", {})
-    test_mode = not proc.get("windtopo_full_year", proc.get("full_year", True))
-
-    paths = cfg.get("paths", {})
-    root = Path(__file__).parent
-    tif_dir = root / paths["wind_historical_tif_dir"]
-    nc_dir  = root / paths["wind_historical_nc_dir"]
+    tif_dir = config.paths.wind_historical_tif_dir
+    nc_dir  = config.paths.wind_historical_nc_dir
     suffix  = "_test" if test_mode else ""
-    out_nc  = nc_dir / f"WindTopo_windspeed_100m_res5x{suffix}.nc"
-    out_tif = nc_dir / f"WindTopo_windspeed_100m_res5x_mean{suffix}.tif"
+    out_nc  = nc_dir / WINDTOPO_NC_FILE_NAME.replace(".nc", f"{suffix}.nc")
+    out_tif = nc_dir / WINDTOPO_MEAN_TIF_FILE_NAME.replace(".tif", f"{suffix}.tif")
 
-    if out_nc.exists():
-        logging.info(f"WindTopo NC already exists — skipping Stage 0: {out_nc}")
+    cache_settings = {"source_tif_dir": tif_dir.as_posix()}
+    if check_cached_file(out_nc, cache_settings, config.processing.recompute_cached_files):
+        logging.info(f"WindTopo NC already exists - skipping Stage 0: {out_nc}")
         return
 
     tif_files = sorted(tif_dir.glob("*.tif"))
@@ -193,11 +148,11 @@ def main(overrides: dict = None, config_path: Optional[str] = None) -> None:
 
     if test_mode:
         tif_files = tif_files[:1]
-        logging.info(f"TEST MODE: 1 file → {tif_files[0].name}")
+        logging.info(f"TEST MODE: 1 file -> {tif_files[0].name}")
     else:
         logging.info(f"FULL MODE: {len(tif_files)} files")
 
-    tifs_to_nc([str(p) for p in tif_files], str(out_nc))
+    tifs_to_nc([str(p) for p in tif_files], str(out_nc), get_cache_attributes(cache_settings))
     nc_mean_to_tif(str(out_nc), str(out_tif))
 
     logging.info("=" * 60)
@@ -205,7 +160,3 @@ def main(overrides: dict = None, config_path: Optional[str] = None) -> None:
     logging.info(f"  NC  : {out_nc}")
     logging.info(f"  TIF : {out_tif}")
     logging.info("=" * 60)
-
-
-if __name__ == "__main__":
-    main()

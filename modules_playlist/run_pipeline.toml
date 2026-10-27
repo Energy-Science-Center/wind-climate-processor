@@ -2,42 +2,40 @@
 # Pipeline run control
 # =============================================================================
 [run]
-windtopo_nc            = false   # Stage 0: TIFs → WindTopo NC + mean TIF (run once before first use)
-downscale_wind         = false   # Stage 1: QDM bias correction → wind_speed_100m_downscaled_{rcp}.nc
-validate_downscaling   = false   # Stage 1.1 validation (optional): diagnostics → downscaling_validation/
-compute_wind_power     = false    # Stage 2: power curve lookup  → wind_power_{rcp}.nc
-wind_turbine_placement = false   # Stage 3: turbine placement   → turbine_placement_{mask}_{rcp}.geojson
-wind_node_nc           = false   # Stage 4: node aggregation    → node_dict_{mask}_{rcp}.nc
-export_nexuse_files    = true   # Stage 5: Nexus-E export      → profiles.csv + gens.csv
+observations           = false   # Stage 0: WindTopo TIFs -> WindTopo_windspeed_100m_res5x.nc (once)
+downscaling            = false   # Stage 1: pooled QDM -> wind_speed_100m_downscaled_{rcp}_{climate_year}.nc
+downscaling_validation = false   # Stage 1.1 (optional): diagnostics -> downscaling_validation_dir
+capacity_factors       = false    # Stage 2: power curve -> temp/capacity_factor_{rcp}_{climate_year}.nc
+turbine_placement      = false   # Stage 3: placement -> combined/turbine_placement_{mask}.geojson
+node_aggregation       = true   # Stage 4: node aggregation -> node_profiles_{mask}_{rcp}.nc
+nexuse_export          = true   # Stage 5: Nexus-E export -> {mask}_{rcp}/profiles.csv + gens.csv
 
 # =============================================================================
 # Processing parameters (shared across all steps)
 # =============================================================================
 [processing]
-scenarios    = ["rcp26", "rcp85"]  # RCP scenarios to run: rcp26 | rcp85
-target_years = [2030]              # fallback only — ignored when year_map covers the scenario
-ref_year     = 2016                # climate model reference year for QDM (Stage 1)
+rcps         = ["rcp26", "rcp85"]  # RCP scenarios to run: rcp26 | rcp85
 turbine_type = "E-92/2350"         # power curve: E-82/2300 | E-92/2350 | V90/2000 | V112/3300
-strgrid      = "strgrid2040"       # node grid: strgrid2017 | strgrid2040
+strgrid      = "strgrid2017"       # node grid: strgrid2017 | strgrid2040
+turbine_capacity_mw      = 2.35   # rated power of one turbine of turbine_type (MW)
+placement_cf_threshold   = 0.12   # Stage 3: minimum mean CF of a turbine site
+placement_min_distance_m = 500    # Stage 3: minimum distance between two turbines (m)
 
 # Turbine placement mask filter (Stages 3–5)
 # placement_masks = ["CH3Div_pa_current_adjusted__Wind_Szenario3", "CH3Div_pa_current_adjusted__WindStrict_Szenario3", "CH3Div_pa_target_adjusted__Wind_Szenario3", "CH3Div_pa_target_adjusted__WindStrict_Szenario3"]
 # placement_masks = ["CH3Div_pa_target_adjusted__WindStrict_Szenario3"]
 
-single_mask     = false            # true = only first mask (for testing)
-combined_rcp_cf = true
-output_format   = "db-format"     # "db-format" | "historic-upload-format"
+single_mask     = false            # true = only the first mask (alphabetical) in all stages
 
 # --- Stage 0 ---
 windtopo_full_year = true          # false = first TIF only (~6 h), for a quick spatial check
+recompute_cached_files = false   # true: recompute files that stages reuse when they exist
 
 # --- Stage 1 ---
-downscaling_method = "pooled_percentile_qdm"   # delta_method | quantile_delta_mapping | signal_preserving_qdm | coarse_cell_group_scaling | pooled_percentile_qdm
-n_quantiles        = 100           # quantiles for quantile_delta_mapping and signal_preserving_qdm
-simh_years         = [2016, 2035]  # pooled_percentile_qdm: model reference years, taken from each RCP's own file
+reference_years    = [2016, 2035]  # pooled_percentile_qdm: model reference years, taken from each RCP's own file
 n_percentiles      = 99            # pooled_percentile_qdm: percentile levels between 1 % and 99 %
 
-# --- Stage 1 test (test_downscaling_region.py) ---
+# --- experiments/compare_downscaling_region.py (not used by the pipeline) ---
 [test_region]
 lat = [46.45, 47.0]                # Jura W + Plateau W: 13,972 valid WindTopo pixels, 63 coarse cells
 lon = [6.0, 7.3]
@@ -49,20 +47,19 @@ out_dir = "data/2_intermediate_files/wind/downscaling_validation/test_region"
 # --- external repos (machine-specific) ---
 strgrid_dir           = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/strgrid"
 placement_masks_dir   = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/combined_mask/2026-09-02"
-gensTemplate          = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/nexuse_templates/gensTemplate.csv"
+gens_template         = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/nexuse_templates/gensTemplate.csv"
 municipalities_shp    = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/municipality_shp/municipality_shp.shp"
 # --- inputs ---
 climate_3h_11km_dir     = "data/1_inputs/climate_wind/wind_speed_3h_11km"
 wind_historical_tif_dir = "data/1_inputs/climate_wind/historical_1h_265m_tif"
-wind_topo_mask          = "data/1_inputs/climate_wind/historical_1h_265m_tif/CH_OREES_mask_2016_1h_quarterPx_2016010100_2016010105_vel_resX5_wt_100.tif"
+windtopo_mask           = "data/1_inputs/climate_wind/historical_1h_265m_tif/CH_OREES_mask_2016_1h_quarterPx_2016010100_2016010105_vel_resX5_wt_100.tif"
 
 # --- intermediates ---
 wind_historical_nc_dir       = "data/1_inputs/climate_wind/historical_1h_265m"
-wind_speed_1h_11km_dir       = "data/1_inputs/climate_wind/wind_speed_1h_11km"
 downscaling_validation_dir   = "data/2_intermediate_files/wind/downscaling_validation"
 wind_downscaled_dir          = "data/1_inputs/climate_wind/downscaled_data/pooled-percentile-qdm"
-wind_capacity_factor_dir     = "data/1_inputs/climate_wind/capacity_factor_1h_250m/pooled-percentile-qdm"
-climate_cf_mean_tif_dir      = "data/2_intermediate_files/wind/climate_cf_mean/pooled-percentile-qdm"
+wind_capacity_factor_dir     = "data/1_inputs/climate_wind/capacity_factor_1h_265m/pooled-percentile-qdm"
+capacity_factor_mean_tif_dir  = "data/2_intermediate_files/wind/climate_cf_mean/pooled-percentile-qdm"
 turbine_placement_validation_dir = "data/2_intermediate_files/wind/turbine_placement/validation/2026-09-23"
 node_nc_validation_dir           = "data/2_intermediate_files/wind/node_nc_validation"
 
@@ -75,13 +72,10 @@ nexuse_csv_dir                = "data/3_final_files/nexuse/wind/2026-09-23"
 # Hardware / performance
 # =============================================================================
 [performance]
-dask_num_workers        = 4    # wind_capacity_factors.py: workers
-dask_threads_per_worker = 9    # wind_capacity_factors.py: threads per worker
-dask_threads            = 36   # wind_node_nc.py: total dask threads
-available_ram_gb        = 400  # wind_node_nc.py: RAM budget for fast year-slice loading
+dask_threads            = 36   # threads of the Dask computations in Stages 2 and 4
 
 # =============================================================================
-# Year mapping: nexus_year → source_year in capacity factor NC
+# Year mapping: Nexus-E year -> climate model year (the European cost years, see README)
 # =============================================================================
 [year_map.rcp26]
 "2030" = 2030
@@ -94,8 +88,8 @@ available_ram_gb        = 400  # wind_node_nc.py: RAM budget for fast year-slice
 "2050" = 2051
 
 # =============================================================================
-# Cost scenario (export_nexuse_files step)
+# Cost data (Stage 5)
 # =============================================================================
 [costs]
-data_dir      = "H:/repos/nexus-e-framework/nexus_e/core_modules/update_inv_costs/cost_data"
+data_dir      = "H:/repos/nexus-e-psl-server/nexus-e-framework/nexus_e/core_modules/update_inv_costs/cost_data"
 cost_scenario = "Reference"    # Low | Reference | High

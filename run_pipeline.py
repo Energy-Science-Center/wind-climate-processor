@@ -1,22 +1,24 @@
 """
-Pipeline runner: wind_turbine_placement → wind_node_nc → export_nexuse_files
+Pipeline runner: Stage 0 (observations) to Stage 5 (Nexus-E export).
 
-Controlled by modules_playlist/run_pipeline.toml:
-  [run]      — which steps to execute (true/false)
-  [processing] / [paths] — shared overrides applied on top of each module's own TOML
+Controlled by a playlist TOML (default modules_playlist/run_pipeline.toml), read once into
+climate_to_nexus.config.PipelineConfig:
+  [run]  — which stages to execute (true/false)
+  other sections — settings passed to every stage
 
-Run:  python run_pipeline.py
+Run:  python run_pipeline.py [--config path/to/playlist.toml]
 """
 
+import argparse
+import dataclasses
 import logging
 import sys
 import traceback
+from collections.abc import Callable
 from pathlib import Path
 
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
+from climate_to_nexus.config import PipelineConfig, read_config
+from climate_to_nexus.power_curves import check_turbine_capacity
 
 logging.basicConfig(
     level=logging.INFO,
@@ -26,59 +28,34 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 
-def _load_pipeline_config() -> dict:
-    path = Path(__file__).parent / "modules_playlist" / "run_pipeline.toml"
-    with open(path, "rb") as f:
-        return tomllib.load(f)
+DEFAULT_CONFIG_PATH = Path(__file__).parent / "modules_playlist" / "run_pipeline.toml"
 
+def get_single_mask_config(config: PipelineConfig) -> PipelineConfig:
+    """Return the config with placement_masks set to the first mask when single_mask is on.
 
-def _resolve_single_mask(overrides: dict) -> None:
+    All stages then use exactly the same single mask.
     """
-    If processing.single_mask=True and placement_masks is not already set,
-    find the first .tif in placement_masks_dir and write it as
-    processing.placement_masks = [stem].
-
-    This ensures wind_turbine_placement, wind_node_nc, and export_nexuse_files
-    all operate on exactly the same single mask throughout the pipeline.
-    """
-    if not overrides.get("processing", {}).get("single_mask", False):
-        return
-    if overrides.get("processing", {}).get("placement_masks"):
-        return  # placement_masks already set explicitly — nothing to do
-
-    masks_dir = Path(overrides.get("paths", {}).get("placement_masks_dir", ""))
-    if not masks_dir or not masks_dir.exists():
-        log.warning(f"single_mask=true but placement_masks_dir not found: {masks_dir}")
-        return
-
+    if not config.processing.single_mask or config.processing.placement_masks:
+        return config
+    masks_dir = config.paths.placement_masks_dir
     tif_files = sorted(list(masks_dir.glob("*.tif")) + list(masks_dir.glob("*.tiff")))
     if not tif_files:
-        log.warning(f"single_mask=true but no .tif files found in: {masks_dir}")
-        return
-
+        raise FileNotFoundError(f"single_mask=true but no .tif files found in: {masks_dir}")
     first_mask = tif_files[0].stem
-    log.info(f"single_mask=true → resolved to placement_masks=['{first_mask}']")
-    overrides.setdefault("processing", {})["placement_masks"] = [first_mask]
+    log.info(f"single_mask=true -> placement_masks=['{first_mask}']")
+    return dataclasses.replace(
+        config, processing=dataclasses.replace(config.processing, placement_masks=(first_mask,))
+    )
 
 
-def _deep_merge(base: dict, overrides: dict) -> dict:
-    """Recursively merge overrides into base (in-place). Returns base."""
-    for k, v in overrides.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
-            _deep_merge(base[k], v)
-        else:
-            base[k] = v
-    return base
-
-
-def run_step(name: str, fn, overrides: dict) -> bool:
+def run_step(name: str, fn: Callable[[], None]) -> bool:
     """Run one pipeline step. Returns True on success, False on failure."""
     log.info("")
     log.info("=" * 70)
     log.info(f"STEP START: {name}")
     log.info("=" * 70)
     try:
-        fn(overrides=overrides)
+        fn()
     except Exception as e:
         log.error("=" * 70)
         log.error(f"STEP FAILED: {name}")
@@ -94,81 +71,55 @@ def run_step(name: str, fn, overrides: dict) -> bool:
     return True
 
 
-# Steps that depend on earlier steps completing successfully.
-# If a prerequisite failed, the dependent step is skipped automatically.
-_STEP_DEPS: dict = {
-    "downscale_wind":      "windtopo_nc",
-    "compute_wind_power":  "downscale_wind",
-    "wind_node_nc":        "wind_turbine_placement",
-    "export_nexuse_files": "wind_node_nc",
-}
+def run_stages(config: PipelineConfig, stages: dict[str, Callable[[PipelineConfig], None]]) -> str | None:
+    """Run the stages switched on in [run], in the given order; return the first failed stage, or None.
+
+    Every stage reads the outputs of the earlier ones, so the run stops at the first failure.
+    """
+    for name, stage_main in stages.items():
+        if not getattr(config.run, name):
+            continue
+        if not run_step(name, lambda stage=stage_main: stage(config)):
+            return name
+    return None
 
 
 if __name__ == "__main__":
-    import windtopo_nc_mean
-    import wind_bias_correction
-    import validate_downscaling
-    import wind_capacity_factors
-    import wind_turbine_placement
-    import wind_node_nc
-    import export_nexuse_files
+    from climate_to_nexus import (
+        capacity_factors,
+        downscaling,
+        downscaling_validation,
+        nexuse_export,
+        node_aggregation,
+        observations,
+        turbine_placement,
+    )
 
-    pipeline_cfg = _load_pipeline_config()
-    run_flags = pipeline_cfg.pop("run", {})
-    overrides  = pipeline_cfg   # remaining sections are passed as overrides
+    parser = argparse.ArgumentParser(description="Run the climate-to-Nexus-E wind pipeline.")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH,
+                        help="Playlist TOML (default: modules_playlist/run_pipeline.toml)")
+    args = parser.parse_args()
+    log.info(f"Config: {args.config}")
 
-    _resolve_single_mask(overrides)
+    config = get_single_mask_config(read_config(args.config))
+    check_turbine_capacity(config.processing.turbine_type, config.processing.turbine_capacity_mw)
 
-    failed_steps = []
-
-    if run_flags.get("windtopo_nc", False):
-        if not run_step("windtopo_nc", windtopo_nc_mean.main, overrides):
-            failed_steps.append("windtopo_nc")
-
-    if run_flags.get("downscale_wind", False):
-        dep = _STEP_DEPS["downscale_wind"]
-        if dep in failed_steps:
-            log.error(f"Skipping downscale_wind — prerequisite '{dep}' failed")
-            failed_steps.append("downscale_wind")
-        elif not run_step("downscale_wind", wind_bias_correction.main, overrides):
-            failed_steps.append("downscale_wind")
-
-    if run_flags.get("validate_downscaling", False):
-        if not run_step("validate_downscaling", validate_downscaling.main, overrides):
-            failed_steps.append("validate_downscaling")
-
-    if run_flags.get("compute_wind_power", False):
-        dep = _STEP_DEPS["compute_wind_power"]
-        if dep in failed_steps:
-            log.error(f"Skipping compute_wind_power — prerequisite '{dep}' failed")
-            failed_steps.append("compute_wind_power")
-        elif not run_step("compute_wind_power", wind_capacity_factors.main, overrides):
-            failed_steps.append("compute_wind_power")
-
-    if run_flags.get("wind_turbine_placement", False):
-        if not run_step("wind_turbine_placement", wind_turbine_placement.main, overrides):
-            failed_steps.append("wind_turbine_placement")
-
-    if run_flags.get("wind_node_nc", False):
-        dep = _STEP_DEPS["wind_node_nc"]
-        if dep in failed_steps:
-            log.error(f"Skipping wind_node_nc — prerequisite '{dep}' failed")
-            failed_steps.append("wind_node_nc")
-        elif not run_step("wind_node_nc", wind_node_nc.main, overrides):
-            failed_steps.append("wind_node_nc")
-
-    if run_flags.get("export_nexuse_files", False):
-        dep = _STEP_DEPS["export_nexuse_files"]
-        if dep in failed_steps:
-            log.error(f"Skipping export_nexuse_files — prerequisite '{dep}' failed")
-            failed_steps.append("export_nexuse_files")
-        elif not run_step("export_nexuse_files", export_nexuse_files.main, overrides):
-            failed_steps.append("export_nexuse_files")
+    # In pipeline order; the names are the [run] flags.
+    stages = {
+        "observations": observations.main,
+        "downscaling": downscaling.main,
+        "downscaling_validation": downscaling_validation.main,
+        "capacity_factors": capacity_factors.main,
+        "turbine_placement": turbine_placement.main,
+        "node_aggregation": node_aggregation.main,
+        "nexuse_export": nexuse_export.main,
+    }
+    failed_stage = run_stages(config, stages)
+    if failed_stage:
+        log.error(f"PIPELINE STOPPED - stage '{failed_stage}' failed; later stages were not run")
+        sys.exit(1)
 
     log.info("")
     log.info("=" * 70)
-    if failed_steps:
-        log.error(f"PIPELINE FINISHED WITH ERRORS — failed steps: {', '.join(failed_steps)}")
-    else:
-        log.info("PIPELINE COMPLETE — all steps succeeded")
+    log.info("PIPELINE COMPLETE - all steps succeeded")
     log.info("=" * 70)

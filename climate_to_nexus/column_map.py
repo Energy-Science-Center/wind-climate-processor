@@ -137,7 +137,8 @@ _GERMAN_TRANSLITERATION = {
 }
 
 
-def _strip_special_chars(value):
+def _strip_special_chars(value: object) -> object:
+    """Return a text with umlauts written out (ä -> ae), accents removed and other non-ASCII dropped; other values unchanged."""
     if not isinstance(value, str):
         return value
     for char, repl in _GERMAN_TRANSLITERATION.items():
@@ -148,6 +149,7 @@ def _strip_special_chars(value):
 
 
 def _sanitize_special_chars(df: pd.DataFrame) -> pd.DataFrame:
+    """Return a copy with _strip_special_chars applied to every text column."""
     df = df.copy()
     for col in df.select_dtypes(include="object").columns:
         df[col] = df[col].map(_strip_special_chars)
@@ -171,18 +173,19 @@ def _resolve_pmin(df: pd.DataFrame) -> pd.DataFrame:
         if "Pmin" in df.columns:
             return df
         raise ValueError(
-            "Neither 'Pmin (MW)' nor 'Pmin_database (MW)' found — cannot resolve 'Pmin'. "
-            "Add a Pmin column or use output_format='historic-upload-format'."
+            "Neither 'Pmin (MW)' nor 'Pmin_database (MW)' found - cannot resolve 'Pmin'. "
+            "Add a Pmin column to the gens template."
         )
 
     def _has_data(col: str) -> bool:
+        """Return True if the column has at least one value that is neither missing nor 0."""
         return bool(((df[col].notna()) & (df[col] != 0)).any())
 
     with_data = [c for c in candidates if _has_data(c)]
     if len(with_data) > 1:
         raise ValueError(
-            f"Multiple Pmin source columns contain non-zero data ({with_data}) — "
-            "resolve manually before using output_format='db-format'."
+            f"Multiple Pmin source columns contain non-zero data ({with_data}) - "
+            "keep only one of them in the gens template."
         )
 
     pmin_col = with_data[0] if with_data else (
