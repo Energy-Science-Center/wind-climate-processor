@@ -99,7 +99,7 @@ def write_capacity_factor_year(in_path: Path, out_path: Path, power_curve: pd.Se
 
 def main(config: PipelineConfig) -> None:
     """Write hourly capacity factors per RCP and climate year to capacity_factor_year_dir (one NetCDF each)."""
-    wind_downscaled_dir = config.paths.wind_downscaled_dir
+    wind_downscaled_dir = config.wind_downscaled_output_dir
     wind_capacity_factor_dir = config.capacity_factor_year_dir
 
     dask_threads = config.performance.dask_threads

@@ -24,7 +24,6 @@ from climate_to_nexus.config import PipelineConfig
 from climate_to_nexus.constants import (
     CLIMATE_WIND_VARIABLE,
     WIND_SPEED_VARIABLE,
-    CLIMATE_3H_FILE_NAME,
     DOWNSCALED_FILE_NAME,
     MODEL_TARGET_HOURLY_FILE_NAME,
     WINDTOPO_NC_FILE_NAME,
@@ -83,11 +82,8 @@ def get_model_at_pixels(model: xr.DataArray, mapping: PixelCellMapping) -> xr.Da
     return drop_feb29(da)
 
 
-def get_simulated_wind_data(rcp: str, climate_years: list[int], climate_3h_11km_dir: Path) -> xr.DataArray:
-    """Return the 3-hourly wind100m of the climate model for the given years of one RCP, concatenated."""
-    # Load datasets
-    file_100 = os.path.join(climate_3h_11km_dir, CLIMATE_3H_FILE_NAME.format(rcp=rcp))
-
+def get_simulated_wind_data(climate_years: list[int], file_100: Path) -> xr.DataArray:
+    """Return the 3-hourly wind100m of the climate model file for the given years, concatenated."""
     ds_100 = xr.open_dataset(file_100)
     years_in_file = set(int(year) for year in ds_100.time.dt.year.values)
     missing_years = [year for year in climate_years if year not in years_in_file]
@@ -149,9 +145,9 @@ def interpolate_to_hourly(data_3h: xr.DataArray, year: int) -> xr.DataArray:
     return interpolated_da
 
 
-def build_pooled_simh(rcp: str, simh_years: list[int], climate_3h_11km_dir: Path) -> tuple[xr.DataArray, list[int]]:
+def build_pooled_simh(simh_years: list[int], file_100: Path) -> tuple[xr.DataArray, list[int]]:
     """
-    Load all available years in [simh_years[0], simh_years[1]] from one RCP file,
+    Load all available years in [simh_years[0], simh_years[1]] from one climate file,
     interpolate each year to hourly and concatenate them (Feb 29 removed).
 
     The pooled series replaces the single reference year as QDM baseline, so the
@@ -162,7 +158,6 @@ def build_pooled_simh(rcp: str, simh_years: list[int], climate_3h_11km_dir: Path
     -------
     (xr.DataArray (time, lat, lon), list[int])  pooled hourly series and years used
     """
-    file_100 = os.path.join(climate_3h_11km_dir, CLIMATE_3H_FILE_NAME.format(rcp=rcp))
     with xr.open_dataset(file_100) as ds:
         wind = ds[CLIMATE_WIND_VARIABLE]
         years_in_file = set(int(y) for y in np.unique(wind.time.dt.year.values))
@@ -242,7 +237,7 @@ def apply_pooled_percentile_qdm(obs_px: np.ndarray, simh_cells: np.ndarray, simp
 NC_ENCODING = {"zlib": True, "complevel": 5, "dtype": "float32", "_FillValue": -9999.0}
 
 
-def write_model_target_hourly(rcp: str, climate_years: list[int], climate_3h_11km_dir: Path,
+def write_model_target_hourly(rcp: str, climate_years: list[int], climate_file: Path,
                               targets_path: str) -> None:
     """
     Write the hourly model wind of the climate years (time, lat, lon) to targets_path.
@@ -259,7 +254,7 @@ def write_model_target_hourly(rcp: str, climate_years: list[int], climate_3h_11k
         logging.warning(f"{targets_path} exists but is missing years {missing} - will regenerate.")
 
     logging.info(f"Intermediate files not found - running Steps A+B for {rcp}...")
-    wind_targets_raw = get_simulated_wind_data(rcp, climate_years, climate_3h_11km_dir)
+    wind_targets_raw = get_simulated_wind_data(climate_years, climate_file)
 
     logging.info(f"Interpolating target years {climate_years} to hourly...")
     wind_targets_hourly_list = []
@@ -324,21 +319,21 @@ def main(config: PipelineConfig) -> None:
     (QDM on percentiles, simh pooled over the reference years of the same RCP) and write one NetCDF
     per climate year. The other methods are in experiments/downscaling_methods.py.
     """
-    climate_3h_11km_dir = config.paths.climate_3h_11km_dir
-    wind_historical_nc_dir = config.paths.wind_historical_nc_dir
-    wind_historical_nc_path = os.path.join(wind_historical_nc_dir, WINDTOPO_NC_FILE_NAME)
-    wind_downscaled_dir = config.paths.wind_downscaled_dir
+    wind_historical_nc_path = os.path.join(config.paths.wind_historical_nc_dir, WINDTOPO_NC_FILE_NAME)
+    model_target_dir = config.model_target_dir
+    wind_downscaled_dir = config.wind_downscaled_output_dir
 
-    os.makedirs(wind_historical_nc_dir, exist_ok=True)
+    os.makedirs(model_target_dir, exist_ok=True)
     os.makedirs(wind_downscaled_dir, exist_ok=True)
 
     for rcp in config.processing.rcps:
         climate_years = config.get_climate_years(rcp)
-        logging.info(f"Downscaling: rcp={rcp}, climate years={climate_years} (from year_map)")
+        logging.info(f"Downscaling {config.processing.climate_model}: rcp={rcp}, climate years={climate_years} (from year_map)")
 
         # Step A+B: hourly model wind of the climate years (simp)
-        targets_path = os.path.join(wind_historical_nc_dir, MODEL_TARGET_HOURLY_FILE_NAME.format(rcp=rcp))
-        write_model_target_hourly(rcp, climate_years, climate_3h_11km_dir, targets_path)
+        targets_path = os.path.join(model_target_dir, MODEL_TARGET_HOURLY_FILE_NAME.format(rcp=rcp))
+        climate_file = config.get_climate_file(rcp)
+        write_model_target_hourly(rcp, climate_years, climate_file, targets_path)
 
         if not os.path.exists(wind_historical_nc_path):
             raise FileNotFoundError(
@@ -368,7 +363,7 @@ def main(config: PipelineConfig) -> None:
 
         # pooled_percentile_qdm works per coarse cell: keep only the cells that own valid pixels.
         used_cells, cell_of_pixel = np.unique(mapping.cell_idx, return_inverse=True)
-        simh_pooled, simh_years_used = build_pooled_simh(rcp, config.processing.reference_years, climate_3h_11km_dir)
+        simh_pooled, simh_years_used = build_pooled_simh(config.processing.reference_years, climate_file)
         simh_cells = simh_pooled.values.reshape(len(simh_pooled.time), -1)[:, used_cells]
         logging.info(f"Pooled simh for {rcp}: years {simh_years_used} "
                      f"({len(simh_pooled.time)} h, {len(used_cells)} coarse cells)")

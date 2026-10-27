@@ -10,7 +10,7 @@ PLAYLIST = {
     "run": {"observations": False, "downscaling": True, "downscaling_validation": False,
             "capacity_factors": True, "turbine_placement": True, "node_aggregation": True,
             "nexuse_export": True},
-    "processing": {"rcps": ["rcp26", "rcp85"], "reference_years": [2016, 2035], "n_percentiles": 99,
+    "processing": {"climate_model": "CNRM-ALADIN63", "rcps": ["rcp26", "rcp85"], "reference_years": [2016, 2035], "n_percentiles": 99,
                    "turbine_type": "E-92/2350", "turbine_capacity_mw": 2.35, "strgrid": "strgrid2040",
                    "single_mask": False, "placement_cf_threshold": 0.12, "placement_min_distance_m": 500,
                    "windtopo_full_year": True, "recompute_cached_files": False},
@@ -56,7 +56,30 @@ class TestGetConfig:
         # Assert
         assert config.node_codes_file == Path("data/strgrid_dir/strgrid2040/nodeCodes_strgrid2040.xlsx")
         assert config.voronoi_shp_dir == Path("data/strgrid_dir/strgrid2040/strgrid2040_shp")
-        assert config.node_nc_output_dir == Path("data/node_nc_dir/strgrid2040")
+        assert config.node_nc_output_dir == Path("data/node_nc_dir/CNRM-ALADIN63/strgrid2040")
+
+    def test_model_dependent_outputs_get_a_subfolder_of_the_climate_model(self):
+        # Act
+        config = get_config(_playlist())
+
+        # Assert
+        assert config.wind_downscaled_output_dir == Path("data/wind_downscaled_dir/CNRM-ALADIN63")
+        assert config.capacity_factor_year_dir == Path("data/wind_capacity_factor_dir/CNRM-ALADIN63/temp")
+        assert config.turbine_placement_geojson_output_dir == Path("data/turbine_placement_geojson_dir/CNRM-ALADIN63")
+        assert config.nexuse_csv_output_dir == Path("data/nexuse_csv_dir/CNRM-ALADIN63/strgrid2040")
+
+    def test_climate_file_is_found_by_model_and_rcp(self, tmp_path):
+        # Arrange: two models with a file per RCP
+        for name in ["wind100m_AAA-RCM1_GCM-X_r1i1p1_rcp26.nc", "wind100m_AAA-RCM1_GCM-X_r1i1p1_rcp85.nc",
+                     "wind100m_BBB-RCM2_GCM-Y_r1i1p1_rcp26.nc"]:
+            (tmp_path / name).touch()
+        config = get_config(_playlist(values={("processing", "climate_model"): "BBB-RCM2",
+                                              ("paths", "climate_3h_11km_dir"): str(tmp_path)}))
+
+        # Act & Assert
+        assert config.get_climate_file("rcp26").name == "wind100m_BBB-RCM2_GCM-Y_r1i1p1_rcp26.nc"
+        with pytest.raises(FileNotFoundError):
+            config.get_climate_file("rcp85")
 
     def test_year_source_override_replaces_only_existing_nexus_years(self):
         # Arrange

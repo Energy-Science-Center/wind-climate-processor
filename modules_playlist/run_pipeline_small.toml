@@ -24,6 +24,7 @@ node_aggregation       = true
 nexuse_export          = true
 
 [processing]
+climate_model = "CNRM-ALADIN63"   # regional climate model of this run (one per run); also the name of its output subfolders
 rcps         = ["rcp26", "rcp85"]
 turbine_type = "E-92/2350"
 strgrid      = "strgrid2040"

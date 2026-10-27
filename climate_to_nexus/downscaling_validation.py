@@ -146,10 +146,11 @@ def _save_annual_mean_diagnostics(
 
 def main(config: PipelineConfig) -> None:
     """Write the downscaling diagnostics (means NetCDF, annual mean TIFs, stats CSV, histogram) per RCP and climate year."""
-    wind_downscaled_dir = config.paths.wind_downscaled_dir
+    wind_downscaled_dir = config.wind_downscaled_output_dir
     wind_historical_nc_dir = config.paths.wind_historical_nc_dir
+    model_target_dir = config.model_target_dir
     wind_historical_tif_dir = config.paths.wind_historical_tif_dir
-    out_dir = config.paths.downscaling_validation_dir
+    out_dir = config.downscaling_validation_output_dir
     os.makedirs(out_dir, exist_ok=True)
 
     # One representative TIF from the historical TIF dir — used as reference grid for resampling
@@ -164,7 +165,7 @@ def main(config: PipelineConfig) -> None:
         climate_years = config.get_climate_years(rcp)
         log.info(f"Validating {rcp}: climate years={climate_years}")
 
-        model_target_path = os.path.join(wind_historical_nc_dir, MODEL_TARGET_HOURLY_FILE_NAME.format(rcp=rcp))
+        model_target_path = os.path.join(model_target_dir, MODEL_TARGET_HOURLY_FILE_NAME.format(rcp=rcp))
 
         # Load obs and build spatial index — needed for means diagnostic
         wind_obs = xr.open_dataset(wind_historical_nc_path, chunks={"time": 500})
@@ -186,7 +187,7 @@ def main(config: PipelineConfig) -> None:
             corrected_valid = get_valid_pixels(corrected_da, mapping)
 
             wind_targets = xr.open_dataset(
-                os.path.join(wind_historical_nc_dir, MODEL_TARGET_HOURLY_FILE_NAME.format(rcp=rcp))
+                os.path.join(model_target_dir, MODEL_TARGET_HOURLY_FILE_NAME.format(rcp=rcp))
             )
             simp_raw = wind_targets.sel(time=wind_targets.time.dt.year == climate_year)
             simp_valid = get_model_at_pixels(simp_raw[WIND_SPEED_VARIABLE], mapping)

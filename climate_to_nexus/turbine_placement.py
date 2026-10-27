@@ -99,7 +99,7 @@ class WindTurbinePlacement:
         Average the resampled CF TIFs across all RCP scenarios, run turbine
         placement on the result, and save outputs under the 'combined' label.
         """
-        cf_mean_dir = Path(self.config.paths.capacity_factor_mean_tif_dir)
+        cf_mean_dir = self.config.capacity_factor_mean_tif_output_dir
         combined_tif = cf_mean_dir / CF_MEAN_MASK_GRID_TIF_FILE_NAME.format(rcp=COMBINED_PLACEMENT_NAME)
 
         combined_settings = {
@@ -142,9 +142,8 @@ class WindTurbinePlacement:
 
     def _create_output_directories(self, rcp: str) -> None:
         """Create the GeoJSON and validation subfolders of one RCP (or "combined")."""
-        paths = self.config.paths
-        (paths.turbine_placement_geojson_dir / rcp).mkdir(parents=True, exist_ok=True)
-        (paths.turbine_placement_validation_dir / rcp).mkdir(parents=True, exist_ok=True)
+        (self.config.turbine_placement_geojson_output_dir / rcp).mkdir(parents=True, exist_ok=True)
+        (self.config.turbine_placement_validation_output_dir / rcp).mkdir(parents=True, exist_ok=True)
         logging.info(f"Output directories ready for {rcp}")
  
     def _load_municipalities(self) -> None:
@@ -237,7 +236,7 @@ class WindTurbinePlacement:
 
     def _get_or_prepare_resampled_cf_tif(self, rcp: str, mean_tif_path: str) -> str:
         """Resample the CF TIF to the resolution of the placement masks."""
-        cf_mean_dir = self.config.paths.capacity_factor_mean_tif_dir
+        cf_mean_dir = self.config.capacity_factor_mean_tif_output_dir
         resampled_tif = os.path.join(cf_mean_dir, CF_MEAN_MASK_GRID_TIF_FILE_NAME.format(rcp=rcp))
 
         if check_cached_file(Path(resampled_tif), self._get_cf_mean_settings(rcp),
@@ -279,7 +278,7 @@ class WindTurbinePlacement:
         reprojected to EPSG:4326 and used directly — the hourly NC/Zarr files
         are not touched.
         """
-        cf_mean_dir = self.config.paths.capacity_factor_mean_tif_dir
+        cf_mean_dir = self.config.capacity_factor_mean_tif_output_dir
         mean_tif    = os.path.join(cf_mean_dir, CF_MEAN_TIF_FILE_NAME.format(rcp=rcp))
 
         settings = self._get_cf_mean_settings(rcp)
@@ -542,7 +541,7 @@ class WindTurbinePlacement:
         self, mask_name: str, rcp: str, gdf_placed: gpd.GeoDataFrame
     ) -> None:
         """Write the turbines of one mask to turbine_placement_{mask_name}.geojson in the subfolder rcp."""
-        out_dir = os.path.join(self.config.paths.turbine_placement_geojson_dir, rcp)
+        out_dir = os.path.join(self.config.turbine_placement_geojson_output_dir, rcp)
         path = os.path.join(out_dir, TURBINE_PLACEMENT_FILE_NAME.format(mask_name=mask_name))
         gdf_placed.to_file(path, driver="GeoJSON")
         logging.info(f"Saved GeoJSON: {path}")
@@ -567,7 +566,7 @@ class WindTurbinePlacement:
             .reset_index()
         )
 
-        out_dir = os.path.join(self.config.paths.turbine_placement_validation_dir, rcp)
+        out_dir = os.path.join(self.config.turbine_placement_validation_output_dir, rcp)
         path = os.path.join(
             out_dir, f"validation_all_masks_{datetime.now().strftime('%Y-%m-%d')}.xlsx"
         )

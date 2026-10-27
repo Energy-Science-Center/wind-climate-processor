@@ -14,6 +14,7 @@ nexuse_export          = true   # Stage 5: Nexus-E export -> {mask}_{rcp}/profil
 # Processing parameters (shared across all steps)
 # =============================================================================
 [processing]
+climate_model = "CNRM-ALADIN63"   # regional climate model of this run (one per run); also the name of its output subfolders
 rcps         = ["rcp26", "rcp85"]  # RCP scenarios to run: rcp26 | rcp85
 turbine_type = "E-92/2350"         # power curve: E-82/2300 | E-92/2350 | V90/2000 | V112/3300
 strgrid      = "strgrid2017"       # node grid: strgrid2017 | strgrid2040
@@ -32,7 +33,7 @@ windtopo_full_year = true          # false = first TIF only (~6 h), for a quick 
 recompute_cached_files = false   # true: recompute files that stages reuse when they exist
 
 # --- Stage 1 ---
-reference_years    = [2016, 2035]  # pooled_percentile_qdm: model reference years, taken from each RCP's own file
+reference_years    = [2016, 2035]  # pooled_percentile_qdm: model reference years, taken from each RCP's own file; set per climate model (HadREM3-GA7-05 starts in 2018)
 n_percentiles      = 99            # pooled_percentile_qdm: percentile levels between 1 % and 99 %
 
 # --- experiments/compare_downscaling_region.py (not used by the pipeline) ---
@@ -66,7 +67,7 @@ node_nc_validation_dir           = "data/2_intermediate_files/wind/node_nc_valid
 # --- outputs ---
 turbine_placement_geojson_dir = "data/3_final_files/wind/turbine_placement/geojson/2026-09-23"
 node_nc_dir                   = "data/3_final_files/wind/wind_node_nc/2026-09-23"
-nexuse_csv_dir                = "data/3_final_files/nexuse/wind/2026-09-23"
+nexuse_csv_dir                = "data/3_final_files/nexuse/wind_data/2026-09-23"
 
 # =============================================================================
 # Hardware / performance

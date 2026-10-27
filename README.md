@@ -23,7 +23,7 @@ pip install -r requirements-dev.txt   # only for the tests
 
 | Data | Playlist key | Filename requirement |
 |---|---|---|
-| Climate wind speed NetCDFs | `[paths] climate_3h_11km_dir` | `wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_{rcp}.nc` |
+| Climate wind speed NetCDFs | `[paths] climate_3h_11km_dir` | `wind100m_*{climate_model}_*_{rcp}.nc`, exactly one file per model and RCP, e.g. `wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_rcp26.nc` |
 | WindTopo historical GeoTIFFs | `[paths] wind_historical_tif_dir` | any `.tif` with `_YYYYMMDDHH_YYYYMMDDHH_` timestamps in the name |
 | WindTopo mask (extent of Switzerland) | `[paths] windtopo_mask` | one of the WindTopo GeoTIFFs |
 | Placement masks | `[paths] placement_masks_dir` | any `.tif` / `.tiff` in EPSG:4326 |
@@ -72,6 +72,7 @@ nexuse_export          = true    # Stage 5: Nexus-E export -> {mask}_{rcp}/profi
 
 ```toml
 [processing]
+climate_model = "CNRM-ALADIN63"   # regional climate model of this run: CNRM-ALADIN63 | HadREM3-GA7-05; one model per run
 rcps         = ["rcp26", "rcp85"]  # RCP scenarios to run: rcp26 | rcp85
 turbine_type = "E-92/2350"         # power curve: E-82/2300 | E-92/2350 | E-141/4200 | V90/2000 | V112/3300
 strgrid      = "strgrid2017"       # node grid: strgrid2017 | strgrid2040
@@ -121,10 +122,10 @@ node_nc_validation_dir           = "data/2_intermediate_files/wind/node_nc_valid
 # --- outputs ---
 turbine_placement_geojson_dir = "data/3_final_files/wind/turbine_placement/geojson/2026-09-23"
 node_nc_dir                   = "data/3_final_files/wind/wind_node_nc/2026-09-23"
-nexuse_csv_dir                = "data/3_final_files/nexuse/wind/2026-09-23"
+nexuse_csv_dir                = "data/3_final_files/nexuse/wind_data/2026-09-23"
 ```
 
-Stages 4 and 5 add the `strgrid` as a last folder level (`node_nc_dir/strgrid2040/...`), so runs on different grids never overwrite each other.
+Every output below the climate files gets a subfolder with the `climate_model` (`wind_downscaled_dir/CNRM-ALADIN63/...`), and Stages 4 and 5 add the `strgrid` below it (`node_nc_dir/CNRM-ALADIN63/strgrid2040/...`), so runs of different climate models or grids never overwrite each other. `reference_years` and `[year_map.*]` belong to the climate model: use one playlist per model.
 
 ---
 
@@ -247,41 +248,42 @@ The bin of a turbine can differ between the RCPs (a windier year moves it up), t
 data/
   1_inputs/climate_wind/
     wind_speed_3h_11km/
-      wind100m_CNRM-ALADIN63_.._{rcp}.nc          ← raw climate input
+      wind100m_{model}_.._{rcp}.nc                ← raw climate input, one file per model and RCP
     historical_1h_265m_tif/
       CH_OREES_mask_2016_1h_quarterPx_*.tif        ← WindTopo source TIFs (Stage 0 input)
     historical_1h_265m/
       WindTopo_windspeed_100m_res5x.nc             ← Stage 0 output (observations)
       WindTopo_windspeed_100m_res5x_mean.tif       ← Stage 0 output (QC only)
+    historical_1h_265m/{model}/
       wind_simp_1h_{rcp}.nc                        ← Stage 1 intermediate (hourly climate years)
-    downscaled_data/{method}/
+    downscaled_data/{method}/{model}/
       wind_speed_100m_downscaled_{rcp}_{climate_year}.nc   ← Stage 1 output
-    capacity_factor_1h_265m/{method}/temp/
+    capacity_factor_1h_265m/{method}/{model}/temp/
       capacity_factor_{rcp}_{climate_year}.nc      ← Stage 2 output (can be deleted after a run)
 
   2_intermediate_files/wind/
-    downscaling_validation/
+    downscaling_validation/{model}/
       wind_means_diagnostic_{rcp}_{climate_year}.nc        ← Stage 1.1 (optional)
       wind_speed_100m_downscaled_{rcp}_{climate_year}_annual_mean*.tif
       wind_speed_100m_downscaled_{rcp}_{climate_year}_annual_mean_stats.csv
       wind_speed_100m_downscaled_{rcp}_{climate_year}_annual_mean_distribution.png
-    climate_cf_mean/{method}/
+    climate_cf_mean/{method}/{model}/
       capacity_factor_mean_{rcp}.tif               ← Stage 3 (cached)
       capacity_factor_mean_{rcp}_mask_grid.tif     ← Stage 3 (cached)
       capacity_factor_mean_combined_mask_grid.tif  ← Stage 3 (cached)
-    turbine_placement/validation/{date}/combined/
+    turbine_placement/validation/{date}/{model}/combined/
       validation_all_masks_{date}.xlsx             ← Stage 3 summary
-    node_nc_validation/{strgrid}/
+    node_nc_validation/{model}/{strgrid}/
       summary_all_datasets_{date}.xlsx             ← Stage 4 summary
 
   3_final_files/
     wind/
-      turbine_placement/geojson/{date}/combined/
+      turbine_placement/geojson/{date}/{model}/combined/
         turbine_placement_{mask}.geojson           ← Stage 3 output
-      wind_node_nc/{date}/{strgrid}/
+      wind_node_nc/{date}/{model}/{strgrid}/
         node_profiles_{mask}_{rcp}.nc              ← Stage 4 output
         node_profiles_{mask}_{rcp}.csv             ← Stage 4 output (same data as CSV)
-    nexuse/wind/{date}/{strgrid}/
+    nexuse/wind_data/{date}/{model}/{strgrid}/
       {mask}_{rcp}/
         profiles.csv                               ← Stage 5 output
         gens.csv                                   ← Stage 5 output
@@ -289,7 +291,7 @@ data/
 
 | File | Stage | Description |
 |---|---|---|
-| `wind100m_CNRM-ALADIN63_.._{rcp}.nc` | input | Raw CNRM-ALADIN63 climate wind speed at 100 m, 3-hourly, ~11 km grid; variable `wind100m` |
+| `wind100m_{model}_.._{rcp}.nc` | input | Raw climate wind speed of one model at 100 m, 3-hourly, ~11 km grid; variable `wind100m` |
 | `CH_OREES_mask_2016_1h_quarterPx_*.tif` | input | WindTopo source GeoTIFFs, 6 hourly bands per file, ~265 m resolution; filenames encode start/end timestamps |
 | `WindTopo_windspeed_100m_res5x.nc` | 0 → 1 | Full-year historical wind speed (`wind_speed_100m`, m/s) concatenated from the TIFs; the observational reference of Stage 1 |
 | `WindTopo_windspeed_100m_res5x_mean.tif` | 0 | Temporal mean of the above; written for spatial QC only, not used downstream |
@@ -420,7 +422,7 @@ Converts the node NetCDFs into the two CSV files of the Nexus-E database. `profi
 
 | Data | Source |
 |------|--------|
-| Climate wind speed | CNRM-ALADIN63 / CNRM-CERFACS-CNRM-CM5, variable `wind100m`, 3-hourly |
+| Climate wind speed | CNRM-ALADIN63 / CNRM-CERFACS-CNRM-CM5 and HadREM3-GA7-05 / MOHC-HadGEM2-ES, variable `wind100m`, 3-hourly |
 | Historical wind observations | WIND-TOPO — [Dujardin et al. 2021](https://doi.org/10.1016/j.apenergy.2021.117303), [GitHub](https://github.com/duduclx/wind-topo) |
 | Turbine power curves | OpenEnergy database turbine library via windpowerlib 0.2.2, copied on 2026-10-23 |
 | Biodiversity / landscape masks | Speed2Zero project |

@@ -182,7 +182,7 @@ class NodeDictClimate:
 
     def _load_mean_cf_grid(self, rcp: str, da: xr.DataArray) -> "MeanCfGrid":
         """Read the mean CF TIF of one RCP (used for the CF bins) and build a KDTree on its cell centres."""
-        cf_mean_dir = self.config.paths.capacity_factor_mean_tif_dir
+        cf_mean_dir = self.config.capacity_factor_mean_tif_output_dir
         mean_tif = os.path.join(cf_mean_dir, CF_MEAN_TIF_FILE_NAME.format(rcp=rcp))
         logging.info(f"Loading mean CF TIF for bin assignment: {mean_tif}")
         da_mean_tif = rxr.open_rasterio(mean_tif, masked=True).squeeze("band", drop=True)
@@ -199,7 +199,7 @@ class NodeDictClimate:
 
     def _get_placement_files(self) -> List[Path]:
         """Return the GeoJSONs of the combined placement, only those of placement_masks if it is set."""
-        folder_placement = Path(self.config.paths.turbine_placement_geojson_dir) / COMBINED_PLACEMENT_NAME
+        folder_placement = self.config.turbine_placement_geojson_output_dir / COMBINED_PLACEMENT_NAME
         geojson_files = sorted(folder_placement.glob("*.geojson"))
         if not geojson_files:
             raise FileNotFoundError(f"No turbine placement GeoJSON files found in {folder_placement}")

@@ -33,7 +33,6 @@ CAPACITY_FACTOR_VARIABLE = "capacity_factor"   # 0-1; the turbine type is in its
 WINDTOPO_BOUNDS_BUFFER_DEG = 0.1
 
 # File names written by one stage and read by another ({rcp}, {climate_year}, {mask_name}, {name}).
-CLIMATE_3H_FILE_NAME = "wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_{rcp}.nc"
 WINDTOPO_NC_FILE_NAME = "WindTopo_windspeed_100m_res5x.nc"
 WINDTOPO_MEAN_TIF_FILE_NAME = "WindTopo_windspeed_100m_res5x_mean.tif"
 MODEL_TARGET_HOURLY_FILE_NAME = "wind_simp_1h_{rcp}.nc"

@@ -9,7 +9,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
-from climate_to_nexus.constants import CAPACITY_FACTOR_TEMP_FOLDER_NAME
+from climate_to_nexus.constants import CAPACITY_FACTOR_TEMP_FOLDER_NAME, CLIMATE_WIND_VARIABLE
 
 # Sections other tools read from the same playlist; the pipeline ignores them.
 OTHER_TOOL_SECTIONS = {"small_dataset", "test_region"}
@@ -32,6 +32,7 @@ class RunFlags:
 class ProcessingSettings:
     """Model choices shared by the stages."""
 
+    climate_model: str  # short name of the regional climate model, e.g. "CNRM-ALADIN63"; one model per run
     rcps: list[str]
     reference_years: list[int]  # first and last climate model year of the pooled QDM reference
     n_percentiles: int  # percentile levels of the pooled QDM between 1 % and 99 %
@@ -117,25 +118,64 @@ class PipelineConfig:
         """Folder with the Voronoi shapefile of the strgrid nodes."""
         return self.strgrid_folder / f"strgrid{self.strgrid_year}_shp"
 
+    def get_climate_file(self, rcp: str) -> Path:
+        """Return the 3-hourly 11 km file of the climate model and RCP; raise unless exactly one file matches."""
+        pattern = f"{CLIMATE_WIND_VARIABLE}_*{self.processing.climate_model}_*_{rcp}.nc"
+        matches = sorted(self.paths.climate_3h_11km_dir.glob(pattern))
+        if len(matches) != 1:
+            raise FileNotFoundError(
+                f"Expected exactly one file matching {pattern} in {self.paths.climate_3h_11km_dir}, found {len(matches)}")
+        return matches[0]
+
+    @property
+    def model_target_dir(self) -> Path:
+        """Stage 1 hourly model wind (simp) of the climate model; the WindTopo files stay in wind_historical_nc_dir."""
+        return self.paths.wind_historical_nc_dir / self.processing.climate_model
+
+    @property
+    def wind_downscaled_output_dir(self) -> Path:
+        """Stage 1 downscaled wind, one subfolder per climate model."""
+        return self.paths.wind_downscaled_dir / self.processing.climate_model
+
+    @property
+    def downscaling_validation_output_dir(self) -> Path:
+        """Stage 1.1 diagnostics, one subfolder per climate model."""
+        return self.paths.downscaling_validation_dir / self.processing.climate_model
+
     @property
     def capacity_factor_year_dir(self) -> Path:
         """Stage 2 per-year capacity factor files; read by Stages 3 and 4, can be deleted after a run."""
-        return self.paths.wind_capacity_factor_dir / CAPACITY_FACTOR_TEMP_FOLDER_NAME
+        return self.paths.wind_capacity_factor_dir / self.processing.climate_model / CAPACITY_FACTOR_TEMP_FOLDER_NAME
+
+    @property
+    def capacity_factor_mean_tif_output_dir(self) -> Path:
+        """Mean capacity factor GeoTIFFs of Stages 3 and 4, one subfolder per climate model."""
+        return self.paths.capacity_factor_mean_tif_dir / self.processing.climate_model
+
+    @property
+    def turbine_placement_geojson_output_dir(self) -> Path:
+        """Stage 3 placement GeoJSONs, one subfolder per climate model."""
+        return self.paths.turbine_placement_geojson_dir / self.processing.climate_model
+
+    @property
+    def turbine_placement_validation_output_dir(self) -> Path:
+        """Stage 3 validation files, one subfolder per climate model."""
+        return self.paths.turbine_placement_validation_dir / self.processing.climate_model
 
     @property
     def node_nc_output_dir(self) -> Path:
-        """Stage 4 NetCDFs; one subfolder per strgrid so runs on different grids never overwrite each other."""
-        return self.paths.node_nc_dir / self.processing.strgrid
+        """Stage 4 NetCDFs; one subfolder per climate model and strgrid so runs never overwrite each other."""
+        return self.paths.node_nc_dir / self.processing.climate_model / self.processing.strgrid
 
     @property
     def node_nc_validation_output_dir(self) -> Path:
-        """Stage 4 summary Excel, one subfolder per strgrid."""
-        return self.paths.node_nc_validation_dir / self.processing.strgrid
+        """Stage 4 summary Excel, one subfolder per climate model and strgrid."""
+        return self.paths.node_nc_validation_dir / self.processing.climate_model / self.processing.strgrid
 
     @property
     def nexuse_csv_output_dir(self) -> Path:
-        """Stage 5 profiles.csv and gens.csv, one subfolder per strgrid."""
-        return self.paths.nexuse_csv_dir / self.processing.strgrid
+        """Stage 5 profiles.csv and gens.csv, one subfolder per climate model and strgrid."""
+        return self.paths.nexuse_csv_dir / self.processing.climate_model / self.processing.strgrid
 
     def get_year_map(self, rcp: str) -> dict[int, int]:
         """Return {nexus_year: climate_year} of one RCP; year_source_override replaces entries of year_map."""

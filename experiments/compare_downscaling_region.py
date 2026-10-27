@@ -52,7 +52,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s — %(levelname)s �
 log = logging.getLogger(__name__)
 
 CONFIG_PATH = Path(__file__).parent.parent / "modules_playlist" / "run_pipeline.toml"
-CLIMATE_FILE = "wind100m_CNRM-ALADIN63_CNRM-CERFACS-CNRM-CM5_r1i1p1_{rcp}.nc"
+CLIMATE_FILE_PATTERN = "wind100m_*{climate_model}_*_{rcp}.nc"
 
 VARIANTS = ["old_cmethods_2016", "pct_2016", "pct_pooled"]
 OLD_PIPELINE_N_QUANTILES = 100  # n_quantiles of the cmethods QDM in the old pipeline setup
@@ -78,6 +78,14 @@ COLORS = {
 # =============================================================================
 # Loading
 # =============================================================================
+
+def _climate_file(climate_dir, climate_model, rcp):
+    """Return the 3-hourly file of one climate model and RCP; raise unless exactly one file matches."""
+    matches = sorted(Path(climate_dir).glob(CLIMATE_FILE_PATTERN.format(climate_model=climate_model, rcp=rcp)))
+    if len(matches) != 1:
+        raise FileNotFoundError(f"Expected one {climate_model} {rcp} file in {climate_dir}, found {len(matches)}")
+    return matches[0]
+
 
 def _load_obs_region(obs_nc_path, lat_range, lon_range):
     """Load WindTopo inside the bbox → (obs_px (time, n_px), lat_px, lon_px, time)."""
@@ -434,6 +442,7 @@ def main(config_path=CONFIG_PATH):
     n_percentiles = proc.get("n_percentiles", 99)
     turbine_type = proc.get("turbine_type", "E-92/2350")
     climate_dir = paths["climate_3h_11km_dir"]
+    climate_model = proc["climate_model"]
     out_dir = region["out_dir"]
     os.makedirs(out_dir, exist_ok=True)
 
@@ -444,7 +453,7 @@ def main(config_path=CONFIG_PATH):
     n_px = obs_px.shape[1]
 
     # --- pixel → coarse cell mapping (same nearest-neighbour rule as Stage 1) ---
-    with xr.open_dataset(os.path.join(climate_dir, CLIMATE_FILE.format(rcp=scenarios[0]))) as ds:
+    with xr.open_dataset(_climate_file(climate_dir, climate_model, scenarios[0])) as ds:
         sim_lat, sim_lon = ds.lat.values, ds.lon.values
     la, lo = np.meshgrid(sim_lat, sim_lon, indexing="ij")
     _, nn_idx = cKDTree(np.column_stack([la.ravel(), lo.ravel()])).query(np.column_stack([lat_px, lon_px]))
@@ -464,7 +473,7 @@ def main(config_path=CONFIG_PATH):
 
     for rcp in scenarios:
         log.info(f"=== {rcp} ===")
-        with xr.open_dataset(os.path.join(climate_dir, CLIMATE_FILE.format(rcp=rcp))) as ds:
+        with xr.open_dataset(_climate_file(climate_dir, climate_model, rcp)) as ds:
             wind_3h = ds["wind100m"].load()
 
         # Raw model CF per year (3-hourly is enough for annual means). Computed per cell and
@@ -478,7 +487,7 @@ def main(config_path=CONFIG_PATH):
 
         simh_single_da = _hourly_year(wind_3h, ref_year)
         simh_single = _to_cells(simh_single_da, used_cells)
-        simh_pooled_da, pooled_years = build_pooled_simh(rcp, simh_years, climate_dir)
+        simh_pooled_da, pooled_years = build_pooled_simh(simh_years, _climate_file(climate_dir, climate_model, rcp))
         simh_pooled = _to_cells(simh_pooled_da, used_cells)
         del simh_pooled_da
 
