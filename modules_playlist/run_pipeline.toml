@@ -7,7 +7,7 @@ downscaling            = false   # Stage 1: pooled QDM -> wind_speed_100m_downsc
 downscaling_validation = false   # Stage 1.1 (optional): diagnostics -> downscaling_validation_dir
 capacity_factors       = false    # Stage 2: power curve -> temp/capacity_factor_{rcp}_{climate_year}.nc
 turbine_placement      = false   # Stage 3: placement -> combined/turbine_placement_{mask}.geojson
-node_aggregation       = false   # Stage 4: node aggregation -> node_profiles_{mask}_{rcp}.nc
+node_aggregation       = true   # Stage 4: node aggregation -> node_profiles_{mask}_{rcp}.nc
 nexuse_export          = true   # Stage 5: Nexus-E export -> {mask}_{rcp}/profiles.csv + gens.csv
 
 # =============================================================================
@@ -16,7 +16,7 @@ nexuse_export          = true   # Stage 5: Nexus-E export -> {mask}_{rcp}/profil
 [processing]
 rcps         = ["rcp26", "rcp85"]  # RCP scenarios to run: rcp26 | rcp85
 turbine_type = "E-92/2350"         # power curve: E-82/2300 | E-92/2350 | V90/2000 | V112/3300
-strgrid      = "strgrid2040"       # node grid: strgrid2017 | strgrid2040
+strgrid      = "strgrid2017"       # node grid: strgrid2017 | strgrid2040
 turbine_capacity_mw      = 2.35   # rated power of one turbine of turbine_type (MW)
 placement_cf_threshold   = 0.12   # Stage 3: minimum mean CF of a turbine site
 placement_min_distance_m = 500    # Stage 3: minimum distance between two turbines (m)
@@ -58,7 +58,7 @@ windtopo_mask           = "data/1_inputs/climate_wind/historical_1h_265m_tif/CH_
 wind_historical_nc_dir       = "data/1_inputs/climate_wind/historical_1h_265m"
 downscaling_validation_dir   = "data/2_intermediate_files/wind/downscaling_validation"
 wind_downscaled_dir          = "data/1_inputs/climate_wind/downscaled_data/pooled-percentile-qdm"
-wind_capacity_factor_dir     = "data/1_inputs/climate_wind/capacity_factor_1h_250m/pooled-percentile-qdm"
+wind_capacity_factor_dir     = "data/1_inputs/climate_wind/capacity_factor_1h_265m/pooled-percentile-qdm"
 capacity_factor_mean_tif_dir  = "data/2_intermediate_files/wind/climate_cf_mean/pooled-percentile-qdm"
 turbine_placement_validation_dir = "data/2_intermediate_files/wind/turbine_placement/validation/2026-09-23"
 node_nc_validation_dir           = "data/2_intermediate_files/wind/node_nc_validation"
