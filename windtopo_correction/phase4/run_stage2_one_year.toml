@@ -1,0 +1,94 @@
+# Test of Stage 2 on the full grid: rcp26, climate year 2030 only, into a separate _test folder.
+# Run: python run_pipeline.py --config windtopo_correction/phase4/run_stage2_one_year.toml
+# =============================================================================
+# Pipeline run control
+# =============================================================================
+[run]
+observations           = false   # Stage 0: WindTopo TIFs -> WindTopo_windspeed_100m_res5x.nc (once)
+downscaling            = false   # Stage 1: pooled QDM -> wind_speed_100m_downscaled_{rcp}_{climate_year}.nc
+downscaling_validation = false   # Stage 1.1 (optional): diagnostics -> downscaling_validation_dir
+capacity_factors       = true # Stage 2: power curve -> temp/capacity_factor_{rcp}_{climate_year}.nc
+turbine_placement      = false # Stage 3: placement -> combined/turbine_placement_{mask}.geojson
+node_aggregation       = false # Stage 4: node aggregation -> node_profiles_{mask}_{rcp}.nc
+nexuse_export          = false # Stage 5: Nexus-E export -> {mask}_{rcp}/profiles.csv + gens.csv
+
+# =============================================================================
+# Processing parameters (shared across all steps)
+# =============================================================================
+[processing]
+climate_model = "CNRM-ALADIN63"   # regional climate model of this run (one per run); also the name of its output subfolders
+rcps         = ["rcp26"] # RCP scenarios to run: rcp26 | rcp85
+turbine_type = "E-92/2350"         # power curve: E-82/2300 | E-92/2350 | V90/2000 | V112/3300
+strgrid      = "strgrid2017"       # node grid: strgrid2017 | strgrid2040
+turbine_capacity_mw      = 2.35   # rated power of one turbine of turbine_type (MW)
+placement_cf_threshold   = 0.12   # Stage 3: minimum mean CF of a turbine site
+placement_min_distance_m = 500    # Stage 3: minimum distance between two turbines (m)
+cf_cap                  = 0.30   # Stage 0 and 2: upper limit of the mean CF of a pixel (0-1), above the threshold 0.25 of constants.py
+
+# Turbine placement mask filter (Stages 3–5)
+# placement_masks = ["CH3Div_pa_current_adjusted__Wind_Szenario3", "CH3Div_pa_current_adjusted__WindStrict_Szenario3", "CH3Div_pa_target_adjusted__Wind_Szenario3", "CH3Div_pa_target_adjusted__WindStrict_Szenario3"]
+# placement_masks = ["CH3Div_pa_target_adjusted__WindStrict_Szenario3"]
+
+single_mask     = false            # true = only the first mask (alphabetical) in all stages
+
+# --- Stage 0 ---
+windtopo_full_year = true          # false = first TIF only (~6 h), for a quick spatial check
+recompute_cached_files = false   # true: recompute files that stages reuse when they exist
+
+# --- Stage 1 ---
+reference_years    = [2016, 2035]  # pooled_percentile_qdm: model reference years, taken from each RCP's own file; set per climate model (HadREM3-GA7-05 starts in 2018)
+n_percentiles      = 99            # pooled_percentile_qdm: percentile levels between 1 % and 99 %
+
+# --- experiments/compare_downscaling_region.py (not used by the pipeline) ---
+[test_region]
+lat = [46.45, 47.0]                # Jura W + Plateau W: 13,972 valid WindTopo pixels, 63 coarse cells
+lon = [6.0, 7.3]
+out_dir = "data/2_intermediate_files/wind/downscaling_validation/test_region"
+# =============================================================================
+# All data paths
+# =============================================================================
+[paths]
+# --- external repos (machine-specific) ---
+strgrid_dir           = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/strgrid"
+placement_masks_dir   = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/combined_mask/2026-09-02"
+gens_template         = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/nexuse_templates/gensTemplate.csv"
+municipalities_shp    = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_processing/data/municipality_shp/municipality_shp.shp"
+# --- inputs ---
+climate_3h_11km_dir     = "data/1_inputs/climate_wind/wind_speed_3h_11km"
+wind_historical_tif_dir = "data/1_inputs/climate_wind/historical_1h_265m_tif"
+windtopo_mask           = "data/1_inputs/climate_wind/historical_1h_265m_tif/CH_OREES_mask_2016_1h_quarterPx_2016010100_2016010105_vel_resX5_wt_100.tif"
+dem_dir                 = "data/1_inputs/dem/copernicus_glo30"
+
+# --- intermediates ---
+wind_historical_nc_dir       = "data/1_inputs/climate_wind/historical_1h_265m"
+elevation_tif                = "data/1_inputs/climate_wind/historical_1h_265m/WindTopo_elevation_100m_res5x.tif"
+cf_cap_scale_tif             = "data/1_inputs/climate_wind/historical_1h_265m/WindTopo_cf_cap_scale_res5x.tif"
+downscaling_validation_dir   = "data/2_intermediate_files/wind/downscaling_validation"
+wind_downscaled_dir          = "data/1_inputs/climate_wind/downscaled_data/pooled-percentile-qdm"
+wind_capacity_factor_dir     = "data/1_inputs/climate_wind/capacity_factor_1h_265m/pooled-percentile-qdm/2026-10-31_test"
+capacity_factor_mean_tif_dir  = "data/2_intermediate_files/wind/climate_cf_mean/pooled-percentile-qdm/2026-10-31"
+turbine_placement_validation_dir = "data/2_intermediate_files/wind/turbine_placement/validation/2026-10-31"
+node_nc_validation_dir           = "data/2_intermediate_files/wind/node_nc_validation/2026-10-31"
+
+# --- outputs ---
+turbine_placement_geojson_dir = "data/3_final_files/wind/turbine_placement/geojson/2026-10-31"
+node_nc_dir                   = "data/3_final_files/wind/wind_node_nc/2026-10-31"
+nexuse_csv_dir                = "data/3_final_files/nexuse/wind_data/2026-10-31"
+
+# =============================================================================
+# Hardware / performance
+# =============================================================================
+[performance]
+dask_threads            = 36   # threads of the Dask computations in Stages 2 and 4
+
+# =============================================================================
+# Year mapping: Nexus-E year -> climate model year (the European cost years, see README)
+# =============================================================================
+[year_map.rcp26]
+"2030" = 2030
+"2040" = 2030
+"2050" = 2030
+
+[costs]
+data_dir      = "H:/repos/nexus-e-psl-server/nexus-e-framework/nexus_e/core_modules/update_inv_costs/cost_data"
+cost_scenario = "Reference"    # Low | Reference | High
