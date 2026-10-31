@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import windpowerlib
 import windpowerlib.power_curves as pc
+from windpowerlib.power_output import power_curve_density_correction
 from windpowerlib.data import store_turbine_data_from_oedb
 import xarray as xr
 
@@ -19,6 +20,11 @@ POWER_CURVE_DATA_DIR = Path(__file__).parent / "power_curve_data"
 POWER_CURVES_FILE = POWER_CURVE_DATA_DIR / "power_curves.csv"
 NOMINAL_POWER_FILE = POWER_CURVE_DATA_DIR / "nominal_power.csv"
 WATTS_PER_MEGAWATT = 1e6
+
+# Density correction: power curves are given for the sea-level density of the standard atmosphere, and the
+# density-corrected curves are tabulated per altitude class.
+AIR_DENSITY_SEA_LEVEL_KG_M3 = 1.225
+ALTITUDE_CLASS_STEP_M = 25.0
 
 
 def read_power_curve(turbine_type: str) -> pd.DataFrame:
@@ -306,4 +312,88 @@ def compute_wind_power(
     # Assign name and copy metadata
     wind_power.name = turbine_type
 
+    return wind_power
+
+
+def get_density_ratio(altitude_m: np.ndarray | float) -> np.ndarray | float:
+    """Return the standard-atmosphere air density at altitude_m (m) divided by the sea-level density."""
+    return (1 - 2.25577e-5 * altitude_m) ** 4.2559
+
+
+def get_density_corrected_curve(power_curve: pd.Series, altitude_m: float) -> pd.Series:
+    """Return the normalised power curve on the speed index of power_curve, corrected to the air density at altitude_m (m)."""
+    speeds = power_curve.index.to_numpy(dtype=float)
+    density = np.full(speeds.size, AIR_DENSITY_SEA_LEVEL_KG_M3 * get_density_ratio(altitude_m))
+    corrected = power_curve_density_correction(speeds, speeds, power_curve.to_numpy(), density)
+    return pd.Series(np.asarray(corrected), index=power_curve.index)
+
+
+def _get_altitude_class_curves(altitude_m: np.ndarray, power_curve: pd.Series):
+    """Yield (pixel mask, density-corrected curve) for each altitude class of ALTITUDE_CLASS_STEP_M; pixels without altitude are skipped."""
+    altitude_class = np.round(altitude_m / ALTITUDE_CLASS_STEP_M)
+    for value in np.unique(altitude_class[np.isfinite(altitude_class)]):
+        yield altitude_class == value, get_density_corrected_curve(power_curve, value * ALTITUDE_CLASS_STEP_M)
+
+
+def get_mean_capacity_factor(wind_speed: np.ndarray, altitude_m: np.ndarray, power_curve: pd.Series,
+                             step: float) -> np.ndarray:
+    """Return the mean capacity factor (0-1) over time of each pixel of a (time, pixel) speed array (m/s).
+
+    Each pixel uses the power curve corrected to its altitude_m (m); a pixel without altitude gives NaN.
+    """
+    mean_cf = np.full(wind_speed.shape[1], np.nan)
+    for in_class, curve in _get_altitude_class_curves(altitude_m, power_curve):
+        mean_cf[in_class] = get_capacity_factor(wind_speed[:, in_class], curve, step).mean(axis=0)
+    return mean_cf
+
+
+def get_capacity_factor_by_altitude(wind_speed: np.ndarray, altitude_m: np.ndarray, power_curve: pd.Series,
+                                    step: float, cf_cap_scale: np.ndarray) -> np.ndarray:
+    """Return the capacity factor (0-1) of a (time, pixel) speed array (m/s) with each pixel's curve corrected to its altitude_m (m).
+
+    The hourly CF of each pixel is multiplied by its cf_cap_scale; a pixel without altitude gives NaN.
+    """
+    capacity_factor = np.full(wind_speed.shape, np.nan)
+    for in_class, curve in _get_altitude_class_curves(altitude_m, power_curve):
+        capacity_factor[:, in_class] = get_capacity_factor(wind_speed[:, in_class], curve, step)
+    return capacity_factor * cf_cap_scale
+
+
+def compress_mean_capacity_factor(mean_cf: np.ndarray, threshold: float, cap: float) -> np.ndarray:
+    """Return the mean CF unchanged up to threshold and asymptotically approaching cap above it."""
+    mean_cf = np.asarray(mean_cf, dtype=float)
+    excess = np.maximum(mean_cf, threshold) - threshold
+    return np.where(mean_cf <= threshold, mean_cf, threshold + (cap - threshold) * (1 - np.exp(-excess / (cap - threshold))))
+
+
+def get_cf_cap_scale(mean_cf: np.ndarray, threshold: float, cap: float) -> np.ndarray:
+    """Return the factor (0-1) per pixel that brings its mean CF to compress_mean_capacity_factor; 1 where mean_cf is 0, NaN stays NaN."""
+    mean_cf = np.asarray(mean_cf, dtype=float)
+    compressed = compress_mean_capacity_factor(mean_cf, threshold, cap)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        scale = np.where(mean_cf > 0, compressed / mean_cf, 1.0)
+    return np.where(np.isnan(mean_cf), np.nan, scale)
+
+
+def compute_wind_power_at_altitude(
+    wind_speed: xr.DataArray,
+    altitude_m: xr.DataArray,
+    cf_cap_scale: xr.DataArray,
+    power_curve: pd.Series,
+    turbine_type: str,
+    step: float = 0.01,
+) -> xr.DataArray:
+    """Return the capacity factor (0-1) of a (time, pixel) wind speed array, corrected for the air density at altitude_m (m).
+
+    altitude_m and cf_cap_scale are indexed by pixel; the pixel dimension must be a single Dask chunk.
+    """
+    def blockwise_lookup(ws_block: xr.DataArray, altitude_block: xr.DataArray, scale_block: xr.DataArray) -> xr.DataArray:
+        """Capacity factor of one block of wind speeds."""
+        values = get_capacity_factor_by_altitude(ws_block.values, altitude_block.values, power_curve, step,
+                                                 scale_block.values)
+        return ws_block.copy(data=values)
+
+    wind_power = xr.map_blocks(blockwise_lookup, wind_speed, args=[altitude_m, cf_cap_scale],
+                                template=wind_speed.astype(float))
+    wind_power.name = turbine_type
     return wind_power

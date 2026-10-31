@@ -9,7 +9,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
-from climate_to_nexus.constants import CAPACITY_FACTOR_TEMP_FOLDER_NAME, CLIMATE_WIND_VARIABLE
+from climate_to_nexus.constants import CAPACITY_FACTOR_TEMP_FOLDER_NAME, CF_COMPRESSION_THRESHOLD, CLIMATE_WIND_VARIABLE
 
 # Sections other tools read from the same playlist; the pipeline ignores them.
 OTHER_TOOL_SECTIONS = {"small_dataset", "test_region"}
@@ -42,6 +42,7 @@ class ProcessingSettings:
     single_mask: bool  # true: only the first placement mask (alphabetical)
     placement_cf_threshold: float  # minimum mean capacity factor of a turbine site (0-1)
     placement_min_distance_m: float  # minimum distance between two turbines (m)
+    cf_cap: float  # upper limit of the mean CF of a pixel (0-1); must exceed CF_COMPRESSION_THRESHOLD
     windtopo_full_year: bool  # false: Stage 0 reads only the first WindTopo TIF (6 hours)
     recompute_cached_files: bool  # true: recompute files that stages otherwise reuse when they exist
     placement_masks: tuple[str, ...] = ()  # mask names to use; empty: every mask in placement_masks_dir
@@ -58,6 +59,9 @@ class PathSettings:
     climate_3h_11km_dir: Path
     wind_historical_tif_dir: Path
     windtopo_mask: Path
+    dem_dir: Path  # folder of the Copernicus GLO-30 DEM tiles
+    elevation_tif: Path  # Stage 0 output: mean elevation (m) per WindTopo pixel
+    cf_cap_scale_tif: Path  # Stage 0 output: cf_cap_scale (0-1) per WindTopo pixel
     wind_historical_nc_dir: Path
     downscaling_validation_dir: Path
     wind_downscaled_dir: Path
@@ -241,6 +245,9 @@ def check_config(config: PipelineConfig) -> None:
     if len(config.processing.reference_years) != 2 or \
             config.processing.reference_years[0] > config.processing.reference_years[1]:
         raise ValueError(f"reference_years must be [first, last], got {config.processing.reference_years}")
+    if config.processing.cf_cap <= CF_COMPRESSION_THRESHOLD:
+        raise ValueError(f"cf_cap = {config.processing.cf_cap} must be above the compression threshold "
+                         f"{CF_COMPRESSION_THRESHOLD}")
     if config.performance.dask_threads < 1:
         raise ValueError("dask_threads must be at least 1")
     if not config.processing.strgrid.startswith("strgrid"):

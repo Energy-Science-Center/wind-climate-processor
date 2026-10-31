@@ -21,6 +21,7 @@ strgrid      = "strgrid2017"       # node grid: strgrid2017 | strgrid2040
 turbine_capacity_mw      = 2.35   # rated power of one turbine of turbine_type (MW)
 placement_cf_threshold   = 0.12   # Stage 3: minimum mean CF of a turbine site
 placement_min_distance_m = 500    # Stage 3: minimum distance between two turbines (m)
+cf_cap                  = 0.30   # Stage 0 and 2: upper limit of the mean CF of a pixel (0-1), above the threshold 0.25 of constants.py
 
 # Turbine placement mask filter (Stages 3–5)
 # placement_masks = ["CH3Div_pa_current_adjusted__Wind_Szenario3", "CH3Div_pa_current_adjusted__WindStrict_Szenario3", "CH3Div_pa_target_adjusted__Wind_Szenario3", "CH3Div_pa_target_adjusted__WindStrict_Szenario3"]
@@ -54,9 +55,12 @@ municipalities_shp    = "H:/repos/nexus-e-framework/nexus_e/core_modules/wind_pr
 climate_3h_11km_dir     = "data/1_inputs/climate_wind/wind_speed_3h_11km"
 wind_historical_tif_dir = "data/1_inputs/climate_wind/historical_1h_265m_tif"
 windtopo_mask           = "data/1_inputs/climate_wind/historical_1h_265m_tif/CH_OREES_mask_2016_1h_quarterPx_2016010100_2016010105_vel_resX5_wt_100.tif"
+dem_dir                 = "data/1_inputs/dem/copernicus_glo30"
 
 # --- intermediates ---
 wind_historical_nc_dir       = "data/1_inputs/climate_wind/historical_1h_265m"
+elevation_tif                = "data/1_inputs/climate_wind/historical_1h_265m/WindTopo_elevation_100m_res5x.tif"
+cf_cap_scale_tif             = "data/1_inputs/climate_wind/historical_1h_265m/WindTopo_cf_cap_scale_res5x.tif"
 downscaling_validation_dir   = "data/2_intermediate_files/wind/downscaling_validation"
 wind_downscaled_dir          = "data/1_inputs/climate_wind/downscaled_data/pooled-percentile-qdm"
 wind_capacity_factor_dir     = "data/1_inputs/climate_wind/capacity_factor_1h_265m/pooled-percentile-qdm"

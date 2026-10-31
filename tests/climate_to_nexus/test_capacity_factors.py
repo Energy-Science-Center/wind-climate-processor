@@ -5,11 +5,13 @@ import pandas as pd
 import pytest
 import xarray as xr
 
+from climate_to_nexus import capacity_factors as capacity_factors_module
 from climate_to_nexus.capacity_factors import get_nc_encoding, read_capacity_factors, write_capacity_factor_year
 from climate_to_nexus.config import get_config
 from climate_to_nexus.constants import (
     CAPACITY_FACTOR_VARIABLE,
     CAPACITY_FACTOR_YEAR_FILE_NAME,
+    HUB_HEIGHT_M,
     WIND_SPEED_VARIABLE,
 )
 from tests.climate_to_nexus.test_config import PLAYLIST
@@ -81,23 +83,66 @@ class TestReadCapacityFactors:
             read_capacity_factors(config, "rcp26")
 
 
+def _write_wind_file(path, wind: np.ndarray, lon: list[float]) -> None:
+    """Write a (time, 1, lon) wind speed file of 2 hours at lat 47.0."""
+    time = pd.date_range("2030-01-01", periods=2, freq="h")
+    xr.Dataset({WIND_SPEED_VARIABLE: (["time", "lat", "lon"], wind)},
+               coords={"time": time, "lat": [47.0], "lon": lon}).to_netcdf(path)
+
+
+# A linear curve: 0 at 0 m/s to 1 at 20 m/s
+CURVE_SPEEDS = np.arange(0.0, 20.01, 0.01)
+LINEAR_CURVE = pd.Series(CURVE_SPEEDS / 20.0, index=CURVE_SPEEDS)
+CACHE_SETTINGS = {"turbine_type": "linear", "cf_cap": 0.3}
+
+
+@pytest.fixture(scope="module")
+def written(tmp_path_factory):
+    """One file written with four pixels at 10 m/s: sea level, 1700 m, sea level with scale 0.8, and no data."""
+    directory = tmp_path_factory.mktemp("capacity_factors")
+    wind = np.full((2, 1, 4), 10.0)
+    wind[:, :, 3] = np.nan
+    _write_wind_file(directory / "wind.nc", wind, [8.0, 8.1, 8.2, 8.3])
+    elevation_m = np.array([[-HUB_HEIGHT_M, 1700.0, -HUB_HEIGHT_M, 100.0]])   # altitude 0 m at the first and third pixel
+    cf_cap_scale = np.array([[1.0, 1.0, 0.8, 1.0]])
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(capacity_factors_module, "PROGRESS_INTERVAL_S", 0.01)
+        write_capacity_factor_year(directory / "wind.nc", directory / "cf.nc", LINEAR_CURVE, "linear", "linear",
+                                   elevation_m, cf_cap_scale, CACHE_SETTINGS)
+    with xr.open_dataset(directory / "cf.nc") as ds:
+        return ds[CAPACITY_FACTOR_VARIABLE].load(), dict(ds.attrs)
+
+
 class TestWriteCapacityFactorYear:
-    def test_power_curve_is_applied_per_pixel_and_nan_pixels_stay_nan(self, tmp_path):
-        # Arrange: one pixel at 10 m/s, one without data; a linear curve 0 at 0 m/s to 1 at 20 m/s
-        time = pd.date_range("2030-01-01", periods=2, freq="h")
-        wind = np.array([[[10.0, np.nan]], [[10.0, np.nan]]])
-        xr.Dataset({WIND_SPEED_VARIABLE: (["time", "lat", "lon"], wind)},
-                   coords={"time": time, "lat": [47.0], "lon": [8.0, 8.1]}).to_netcdf(tmp_path / "wind.nc")
-        speeds = np.arange(0.0, 20.01, 0.01)
-        power_curve = pd.Series(speeds / 20.0, index=speeds)
-        out_path = tmp_path / "cf.nc"
+    def test_sea_level_with_scale_one_gives_the_power_curve(self, written):
+        # Assert: 10 m/s on the linear curve gives 0.5
+        np.testing.assert_allclose(written[0].values[:, 0, 0], 0.5, atol=1e-6)
 
-        # Act
-        write_capacity_factor_year(tmp_path / "wind.nc", out_path, power_curve, "linear", "linear")
+    def test_high_altitude_lowers_the_capacity_factor_and_it_stays_between_0_and_1(self, written):
+        # Assert
+        sea_level, high = written[0].values[0, 0, :2]
+        assert 0.0 < high < sea_level <= 1.0
 
-        # Assert: 10 m/s gives 0.5
-        with xr.open_dataset(out_path) as ds:
-            capacity_factors = ds[CAPACITY_FACTOR_VARIABLE]
-            np.testing.assert_allclose(capacity_factors.values[:, 0, 0], [0.5, 0.5], atol=1e-6)
-            assert np.isnan(capacity_factors.values[:, 0, 1]).all()
-            assert capacity_factors.attrs["turbine_type"] == "linear"
+    def test_capacity_factor_is_multiplied_by_cf_cap_scale(self, written):
+        # Assert: 0.5 * 0.8
+        np.testing.assert_allclose(written[0].values[:, 0, 2], 0.4, atol=1e-6)
+
+    def test_nan_pixel_stays_nan(self, written):
+        # Assert
+        assert np.isnan(written[0].values[:, 0, 3]).all()
+
+    def test_settings_and_turbine_type_are_written_as_attributes(self, written):
+        # Assert
+        capacity_factors, attrs = written
+        assert capacity_factors.attrs["turbine_type"] == "linear"
+        assert attrs["cache_cf_cap"] == "0.3"
+        assert attrs["cache_turbine_type"] == "linear"
+
+    def test_pixel_with_wind_but_without_scale_raises(self, tmp_path):
+        # Arrange
+        _write_wind_file(tmp_path / "wind.nc", np.full((2, 1, 1), 10.0), [8.0])
+
+        # Act & Assert
+        with pytest.raises(ValueError):
+            write_capacity_factor_year(tmp_path / "wind.nc", tmp_path / "cf.nc", LINEAR_CURVE, "linear", "linear",
+                                       np.array([[100.0]]), np.array([[np.nan]]), CACHE_SETTINGS)

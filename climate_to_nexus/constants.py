@@ -29,6 +29,11 @@ CLIMATE_WIND_VARIABLE = "wind100m"
 WIND_SPEED_VARIABLE = "wind_speed_100m"   # m/s at 100 m: WindTopo, hourly model, downscaled
 CAPACITY_FACTOR_VARIABLE = "capacity_factor"   # 0-1; the turbine type is in its attribute turbine_type
 
+# Mean-CF compression of Stage 0: identity up to the threshold, asymptotic towards the cap (mean CF, 0-1).
+# The cap is the setting cf_cap of the playlist.
+CF_COMPRESSION_THRESHOLD = 0.25
+HUB_HEIGHT_M = 100.0   # hub height (m) of the WindTopo speeds and of the air density correction
+
 # Margin added around the WindTopo extent when cropping climate data to Switzerland (degrees).
 WINDTOPO_BOUNDS_BUFFER_DEG = 0.1
 

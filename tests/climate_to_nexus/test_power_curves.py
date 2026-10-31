@@ -3,7 +3,9 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-from climate_to_nexus.power_curves import check_turbine_capacity, compute_wind_power, read_power_curve
+from climate_to_nexus.power_curves import (check_turbine_capacity, compress_mean_capacity_factor, compute_wind_power,
+                                           get_capacity_factor, get_cf_cap_scale, get_density_corrected_curve,
+                                           get_mean_capacity_factor, read_power_curve)
 
 # Synthetic normalised power curve on the 0.01 m/s grid: 0 at 3 m/s, linear to 1 at 13 m/s, 1 up to 25 m/s
 WIND_SPEEDS = np.round(np.arange(3.0, 25.0 + 0.001, 0.01), 2)
@@ -72,3 +74,95 @@ class TestCheckTurbineCapacity:
         # Act & Assert: 2.35 MW is the E-92, not the V112 (3.3 MW)
         with pytest.raises(ValueError):
             check_turbine_capacity("V112/3300", 2.35)
+
+
+class TestDensityCorrection:
+    def test_curve_at_sea_level_is_unchanged(self):
+        # Act
+        corrected = get_density_corrected_curve(POWER_CURVE, 0.0)
+
+        # Assert
+        np.testing.assert_allclose(corrected.to_numpy(), POWER_CURVE.to_numpy(), atol=1e-12)
+
+    def test_curve_at_altitude_is_lower_and_within_0_and_1(self):
+        # Act
+        corrected = get_density_corrected_curve(POWER_CURVE, 1600.0)
+
+        # Assert
+        assert (corrected <= POWER_CURVE + 1e-12).all()
+        assert corrected.max() <= 1.0 and corrected.min() >= 0.0
+        assert corrected.sum() < POWER_CURVE.sum()
+
+    def test_mean_capacity_factor_at_sea_level_equals_the_plain_mean(self):
+        # Arrange
+        speeds = np.array([[5.0, 9.0], [11.0, 4.0], [14.0, 8.0]])
+
+        # Act
+        mean_cf = get_mean_capacity_factor(speeds, np.array([0.0, 0.0]), POWER_CURVE, step=0.01)
+
+        # Assert
+        np.testing.assert_allclose(mean_cf, get_capacity_factor(speeds, POWER_CURVE, 0.01).mean(axis=0))
+
+    def test_mean_capacity_factor_is_lower_at_altitude(self):
+        # Arrange
+        speeds = np.full((4, 2), 8.0)
+
+        # Act
+        mean_cf = get_mean_capacity_factor(speeds, np.array([0.0, 1700.0]), POWER_CURVE, step=0.01)
+
+        # Assert
+        assert 0.0 < mean_cf[1] < mean_cf[0] <= 1.0
+
+    def test_pixel_without_altitude_gives_nan(self):
+        # Act
+        mean_cf = get_mean_capacity_factor(np.full((3, 2), 8.0), np.array([100.0, np.nan]), POWER_CURVE, step=0.01)
+
+        # Assert
+        assert np.isfinite(mean_cf[0]) and np.isnan(mean_cf[1])
+
+
+class TestCfCapScale:
+    THRESHOLD, CAP = 0.25, 0.30
+
+    def test_mean_cf_up_to_the_threshold_is_unchanged(self):
+        # Arrange
+        mean_cf = np.array([0.0, 0.1, 0.25])
+
+        # Act
+        compressed = compress_mean_capacity_factor(mean_cf, self.THRESHOLD, self.CAP)
+
+        # Assert
+        np.testing.assert_array_equal(compressed, mean_cf)
+
+    def test_high_mean_cf_stays_below_the_cap_and_keeps_its_order(self):
+        # Act
+        compressed = compress_mean_capacity_factor(np.array([0.26, 0.35, 0.6, 1.0]), self.THRESHOLD, self.CAP)
+
+        # Assert
+        assert (compressed < self.CAP).all() and (compressed > self.THRESHOLD).all()
+        assert (np.diff(compressed) > 0).all()
+
+    def test_scale_is_one_up_to_the_threshold_and_below_one_above(self):
+        # Act
+        scale = get_cf_cap_scale(np.array([0.0, 0.2, 0.25, 0.4]), self.THRESHOLD, self.CAP)
+
+        # Assert
+        np.testing.assert_array_equal(scale[:3], 1.0)
+        assert 0.0 < scale[3] < 1.0
+
+    def test_scale_times_mean_cf_is_the_compressed_value(self):
+        # Arrange
+        mean_cf = np.array([0.3, 0.5])
+
+        # Act
+        scale = get_cf_cap_scale(mean_cf, self.THRESHOLD, self.CAP)
+
+        # Assert
+        np.testing.assert_allclose(scale * mean_cf, compress_mean_capacity_factor(mean_cf, self.THRESHOLD, self.CAP))
+
+    def test_nan_pixel_stays_nan(self):
+        # Act
+        scale = get_cf_cap_scale(np.array([np.nan, 0.4]), self.THRESHOLD, self.CAP)
+
+        # Assert
+        assert np.isnan(scale[0]) and np.isfinite(scale[1])

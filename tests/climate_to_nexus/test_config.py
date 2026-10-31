@@ -12,11 +12,11 @@ PLAYLIST = {
             "nexuse_export": True},
     "processing": {"climate_model": "CNRM-ALADIN63", "rcps": ["rcp26", "rcp85"], "reference_years": [2016, 2035], "n_percentiles": 99,
                    "turbine_type": "E-92/2350", "turbine_capacity_mw": 2.35, "strgrid": "strgrid2040",
-                   "single_mask": False, "placement_cf_threshold": 0.12, "placement_min_distance_m": 500,
+                   "single_mask": False, "placement_cf_threshold": 0.12, "placement_min_distance_m": 500, "cf_cap": 0.30,
                    "windtopo_full_year": True, "recompute_cached_files": False},
     "paths": {name: f"data/{name}" for name in [
         "strgrid_dir", "placement_masks_dir", "gens_template", "municipalities_shp", "climate_3h_11km_dir",
-        "wind_historical_tif_dir", "windtopo_mask", "wind_historical_nc_dir", "downscaling_validation_dir",
+        "wind_historical_tif_dir", "windtopo_mask", "dem_dir", "elevation_tif", "cf_cap_scale_tif", "wind_historical_nc_dir", "downscaling_validation_dir",
         "wind_downscaled_dir", "wind_capacity_factor_dir", "capacity_factor_mean_tif_dir",
         "turbine_placement_validation_dir", "node_nc_validation_dir", "turbine_placement_geojson_dir",
         "node_nc_dir", "nexuse_csv_dir"]},
@@ -119,6 +119,15 @@ class TestGetConfig:
 
         # Act & Assert
         with pytest.raises(ValueError):
+            get_config(playlist)
+
+    @pytest.mark.parametrize("cf_cap", [0.25, 0.2])
+    def test_cf_cap_not_above_threshold_raises(self, cf_cap):
+        # Arrange
+        playlist = _playlist(values={("processing", "cf_cap"): cf_cap})
+
+        # Act & Assert
+        with pytest.raises(ValueError, match="cf_cap"):
             get_config(playlist)
 
     def test_rcp_without_year_map_raises(self):
