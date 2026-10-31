@@ -118,15 +118,15 @@ elevation_tif                    = "data/1_inputs/climate_wind/historical_1h_265
 cf_cap_scale_tif                 = "data/1_inputs/climate_wind/historical_1h_265m/WindTopo_cf_cap_scale_res5x.tif"
 downscaling_validation_dir       = "data/2_intermediate_files/wind/downscaling_validation"
 wind_downscaled_dir              = "data/1_inputs/climate_wind/downscaled_data/pooled-percentile-qdm"
-wind_capacity_factor_dir         = "data/1_inputs/climate_wind/capacity_factor_1h_265m/pooled-percentile-qdm"
-capacity_factor_mean_tif_dir     = "data/2_intermediate_files/wind/climate_cf_mean/pooled-percentile-qdm"
-turbine_placement_validation_dir = "data/2_intermediate_files/wind/turbine_placement/validation/2026-09-23"
-node_nc_validation_dir           = "data/2_intermediate_files/wind/node_nc_validation"
+wind_capacity_factor_dir         = "data/1_inputs/climate_wind/capacity_factor_1h_265m/pooled-percentile-qdm/2026-10-31"
+capacity_factor_mean_tif_dir     = "data/2_intermediate_files/wind/climate_cf_mean/pooled-percentile-qdm/2026-10-31"
+turbine_placement_validation_dir = "data/2_intermediate_files/wind/turbine_placement/validation/2026-10-31"
+node_nc_validation_dir           = "data/2_intermediate_files/wind/node_nc_validation/2026-10-31"
 
 # --- outputs ---
-turbine_placement_geojson_dir = "data/3_final_files/wind/turbine_placement/geojson/2026-09-23"
-node_nc_dir                   = "data/3_final_files/wind/wind_node_nc/2026-09-23"
-nexuse_csv_dir                = "data/3_final_files/nexuse/wind_data/2026-09-23"
+turbine_placement_geojson_dir = "data/3_final_files/wind/turbine_placement/geojson/2026-10-31"
+node_nc_dir                   = "data/3_final_files/wind/wind_node_nc/2026-10-31"
+nexuse_csv_dir                = "data/3_final_files/nexuse/wind_data/2026-10-31"
 ```
 
 Every output below the climate files gets a subfolder with the `climate_model` (`wind_downscaled_dir/CNRM-ALADIN63/...`), and Stages 4 and 5 add the `strgrid` below it (`node_nc_dir/CNRM-ALADIN63/strgrid2040/...`), so runs of different climate models or grids never overwrite each other. `reference_years` and `[year_map.*]` belong to the climate model: use one playlist per model.
