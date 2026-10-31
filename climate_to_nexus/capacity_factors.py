@@ -15,12 +15,12 @@ import logging
 import time
 from pathlib import Path
 
+import netCDF4
 import numpy as np
 import pandas as pd
 import dask
 import rasterio
 import xarray as xr
-from dask.diagnostics import ProgressBar
 
 from climate_to_nexus.cached_files import check_cached_file, get_cache_attributes, read_cache_settings
 from climate_to_nexus.config import PipelineConfig
@@ -37,7 +37,8 @@ from climate_to_nexus.power_curves import (
     compute_wind_power_at_altitude,
 )
 BC_SUBDAILY_CHUNKS = {"time": 2920, "lat": 128, "lon": 128}
-PROGRESS_INTERVAL_S = 60   # seconds between two updates of the Dask progress bar
+BAND_ROWS = BC_SUBDAILY_CHUNKS["lat"]          # latitude rows computed and written together
+TIME_CHUNK_HOURS = BC_SUBDAILY_CHUNKS["time"]  # hours computed and written together
 
 
 def get_nc_encoding(sizes: dict[str, int]) -> dict:
@@ -75,61 +76,72 @@ def write_capacity_factor_year(in_path: Path, out_path: Path, power_curve: pd.Se
 
     elevation_m and cf_cap_scale are (lat, lon) rasters on the grid of the wind file.
     """
-    ds_wind = xr.open_dataset(in_path).chunk(BC_SUBDAILY_CHUNKS)
+    partial_path = out_path.with_name(out_path.name + ".partial")
+    with xr.open_dataset(in_path) as ds_wind:
+        wind = ds_wind[WIND_SPEED_VARIABLE]
+        n_time, n_lat, n_lon = wind.sizes["time"], wind.sizes["lat"], wind.sizes["lon"]
+        valid_grid = wind.isel(time=0).notnull().values
+        if np.isnan(elevation_m[valid_grid]).any() or np.isnan(cf_cap_scale[valid_grid]).any():
+            raise ValueError(f"{(np.isnan(elevation_m) | np.isnan(cf_cap_scale))[valid_grid].sum()} pixels with "
+                             "wind data have no elevation or cf_cap_scale")
+        logging.info(f"  Valid spatial pixels: {valid_grid.sum()}/{n_lat * n_lon} ({valid_grid.mean() * 100:.1f}%)")
 
-    # Build valid spatial mask from first timestep
-    valid_mask = ds_wind[WIND_SPEED_VARIABLE].isel(time=0).notnull().compute()
-    n_lat, n_lon = len(ds_wind.lat), len(ds_wind.lon)
-    valid_idx = np.where(valid_mask.values.ravel())[0]
-    row_idx, col_idx = np.unravel_index(valid_idx, (n_lat, n_lon))
-    n_valid = len(valid_idx)
-    hub_altitude = elevation_m[row_idx, col_idx] + HUB_HEIGHT_M
-    scale = cf_cap_scale[row_idx, col_idx]
-    if np.isnan(hub_altitude).any() or np.isnan(scale).any():
-        raise ValueError(f"{np.isnan(hub_altitude).sum()} pixels with wind data have no elevation or cf_cap_scale")
-    logging.info(f"  Valid spatial pixels: {n_valid}/{n_lat*n_lon} ({n_valid/(n_lat*n_lon)*100:.1f}%)")
-
-    # Stack to (time, pixel), keep only valid pixels
-    da_wind_valid = (
-        ds_wind[WIND_SPEED_VARIABLE]
-        .stack(pixel=("lat", "lon"))
-        .isel(pixel=valid_idx)
-        .reset_index("pixel")
-        .assign_coords(
-            lat=("pixel", ds_wind.lat.values[row_idx]),
-            lon=("pixel", ds_wind.lon.values[col_idx]),
-        )
-        .chunk({"time": BC_SUBDAILY_CHUNKS["time"], "pixel": -1})
-    )
-
-    logging.info("  Computing wind power ...")
-    with ProgressBar(dt=PROGRESS_INTERVAL_S):
-        da_power_valid = compute_wind_power_at_altitude(
-            da_wind_valid,
-            xr.DataArray(hub_altitude, dims="pixel"),
-            xr.DataArray(scale, dims="pixel"),
-            power_curve,
-            var_name,
-            step=0.01,
-        )
-        da_power_valid.name = var_name
-
-        # Reconstruct full (time, lat, lon) grid — invalid pixels → NaN
-        da_power_full = (
-            da_power_valid
-            .set_index(pixel=["lat", "lon"])
-            .unstack("pixel")
-            .reindex(lat=ds_wind.lat, lon=ds_wind.lon)
-            .transpose("time", "lat", "lon")
-        )
-
-        da_power_full.attrs["turbine_type"] = turbine_type
-        capacity_factor_dataset = da_power_full.to_dataset(name=CAPACITY_FACTOR_VARIABLE)
-        capacity_factor_dataset.attrs.update(get_cache_attributes(cache_settings))
-        capacity_factor_dataset.to_netcdf(
-            out_path, encoding={CAPACITY_FACTOR_VARIABLE: get_nc_encoding(dict(da_power_full.sizes))})
+        with netCDF4.Dataset(partial_path, "w") as out:
+            _create_output(out, ds_wind, turbine_type, cache_settings, n_time)
+            variable = out[CAPACITY_FACTOR_VARIABLE]
+            time_start = time.time()
+            for row_start in range(0, n_lat, BAND_ROWS):
+                rows = slice(row_start, min(row_start + BAND_ROWS, n_lat))
+                if valid_grid[rows].any():
+                    for hour_start in range(0, n_time, TIME_CHUNK_HOURS):
+                        hours = slice(hour_start, min(hour_start + TIME_CHUNK_HOURS, n_time))
+                        variable[hours, rows, :] = _compute_band(
+                            wind.isel(time=hours, lat=rows), valid_grid[rows], elevation_m[rows], cf_cap_scale[rows],
+                            power_curve, var_name)
+                else:
+                    variable[:, rows, :] = np.nan
+                logging.info(f"  Rows {rows.start}-{rows.stop} of {n_lat} done "
+                             f"({(time.time() - time_start) / 60:.1f} minutes)")
+    partial_path.replace(out_path)
     logging.info(f"  Saved: {out_path}")
-    ds_wind.close()
+
+
+def _create_output(out: netCDF4.Dataset, ds_wind: xr.Dataset, turbine_type: str,
+                   cache_settings: dict[str, str], n_time: int) -> None:
+    """Create the (time, lat, lon) capacity factor variable with the coordinates and attributes of the wind file."""
+    sizes = {"time": n_time, "lat": ds_wind.sizes["lat"], "lon": ds_wind.sizes["lon"]}
+    for dim, size in sizes.items():
+        out.createDimension(dim, size)
+    times, units, calendar = xr.coding.times.encode_cf_datetime(ds_wind.time.values)
+    time_variable = out.createVariable("time", times.dtype, ("time",))
+    time_variable[:] = times
+    time_variable.units, time_variable.calendar = units, calendar
+    for dim in ("lat", "lon"):
+        coordinate = out.createVariable(dim, "f8", (dim,))
+        coordinate[:] = ds_wind[dim].values
+        coordinate.setncatts({key: str(value) for key, value in ds_wind[dim].attrs.items()})
+    variable = out.createVariable(CAPACITY_FACTOR_VARIABLE, "f8", ("time", "lat", "lon"), zlib=True,
+                                  complevel=get_nc_encoding(sizes)["complevel"],
+                                  chunksizes=get_nc_encoding(sizes)["chunksizes"], fill_value=np.nan)
+    variable.turbine_type = turbine_type
+    out.setncatts(get_cache_attributes(cache_settings))
+
+
+def _compute_band(wind: xr.DataArray, valid_rows: np.ndarray, elevation_m: np.ndarray, cf_cap_scale: np.ndarray,
+                  power_curve: pd.Series, var_name: str) -> np.ndarray:
+    """Return the capacity factors (time, lat, lon) of a block of rows; pixels without data are NaN."""
+    n_time, n_lat, n_lon = wind.shape
+    valid_idx = np.where(valid_rows.ravel())[0]
+    speeds = wind.values.reshape(n_time, -1)[:, valid_idx]
+    pixel_wind = xr.DataArray(speeds, dims=("time", "pixel")).chunk({"time": BC_SUBDAILY_CHUNKS["time"], "pixel": -1})
+    power = compute_wind_power_at_altitude(
+        pixel_wind,
+        xr.DataArray(elevation_m.ravel()[valid_idx] + HUB_HEIGHT_M, dims="pixel"),
+        xr.DataArray(cf_cap_scale.ravel()[valid_idx], dims="pixel"),
+        power_curve, var_name, step=0.01).values
+    block = np.full((n_time, n_lat * n_lon), np.nan)
+    block[:, valid_idx] = power
+    return block.reshape(n_time, n_lat, n_lon)
 
 
 def main(config: PipelineConfig) -> None:

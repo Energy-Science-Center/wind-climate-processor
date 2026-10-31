@@ -105,10 +105,8 @@ def written(tmp_path_factory):
     _write_wind_file(directory / "wind.nc", wind, [8.0, 8.1, 8.2, 8.3])
     elevation_m = np.array([[-HUB_HEIGHT_M, 1700.0, -HUB_HEIGHT_M, 100.0]])   # altitude 0 m at the first and third pixel
     cf_cap_scale = np.array([[1.0, 1.0, 0.8, 1.0]])
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(capacity_factors_module, "PROGRESS_INTERVAL_S", 0.01)
-        write_capacity_factor_year(directory / "wind.nc", directory / "cf.nc", LINEAR_CURVE, "linear", "linear",
-                                   elevation_m, cf_cap_scale, CACHE_SETTINGS)
+    write_capacity_factor_year(directory / "wind.nc", directory / "cf.nc", LINEAR_CURVE, "linear", "linear",
+                               elevation_m, cf_cap_scale, CACHE_SETTINGS)
     with xr.open_dataset(directory / "cf.nc") as ds:
         return ds[CAPACITY_FACTOR_VARIABLE].load(), dict(ds.attrs)
 
@@ -137,6 +135,42 @@ class TestWriteCapacityFactorYear:
         assert capacity_factors.attrs["turbine_type"] == "linear"
         assert attrs["cache_cf_cap"] == "0.3"
         assert attrs["cache_turbine_type"] == "linear"
+
+    def test_bands_and_time_chunks_give_the_values_of_the_pixels(self, tmp_path, monkeypatch):
+        # Arrange: 5 rows, 3 columns, 6 hours; row 2 has no data; 2 rows per band and 4 hours per time chunk
+        monkeypatch.setattr(capacity_factors_module, "BAND_ROWS", 2)
+        monkeypatch.setattr(capacity_factors_module, "TIME_CHUNK_HOURS", 4)
+        rng = np.random.default_rng(1)
+        wind = rng.uniform(1.0, 19.0, size=(6, 5, 3))
+        wind[:, 2, :] = np.nan
+        wind[:, 4, 1] = np.nan
+        time = pd.date_range("2030-01-01", periods=6, freq="h")
+        coords = {"time": time, "lat": np.arange(5) * 0.1 + 47.0, "lon": [8.0, 8.1, 8.2]}
+        xr.Dataset({WIND_SPEED_VARIABLE: (["time", "lat", "lon"], wind)}, coords=coords).to_netcdf(tmp_path / "wind.nc")
+        elevation_m = np.full((5, 3), -HUB_HEIGHT_M)   # altitude 0 m
+        cf_cap_scale = np.full((5, 3), 0.5)
+
+        # Act
+        write_capacity_factor_year(tmp_path / "wind.nc", tmp_path / "cf.nc", LINEAR_CURVE, "linear", "linear",
+                                   elevation_m, cf_cap_scale, CACHE_SETTINGS)
+
+        # Assert: the linear curve gives speed / 20, times the scale 0.5
+        with xr.open_dataset(tmp_path / "cf.nc") as ds:
+            result = ds[CAPACITY_FACTOR_VARIABLE]
+            assert result.dims == ("time", "lat", "lon")
+            np.testing.assert_array_equal(result.time.values, time.values)
+            np.testing.assert_allclose(result.values, wind / 20.0 * 0.5, atol=0.01 / 20.0 * 0.5)   # one table step
+
+    def test_only_the_finished_file_is_left_behind(self, tmp_path):
+        # Arrange
+        _write_wind_file(tmp_path / "wind.nc", np.full((2, 1, 1), 10.0), [8.0])
+
+        # Act
+        write_capacity_factor_year(tmp_path / "wind.nc", tmp_path / "cf.nc", LINEAR_CURVE, "linear", "linear",
+                                   np.array([[100.0]]), np.array([[1.0]]), CACHE_SETTINGS)
+
+        # Assert
+        assert sorted(path.name for path in tmp_path.iterdir()) == ["cf.nc", "wind.nc"]
 
     def test_pixel_with_wind_but_without_scale_raises(self, tmp_path):
         # Arrange
