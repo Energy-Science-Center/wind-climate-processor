@@ -79,6 +79,7 @@ strgrid      = "strgrid2017"       # node grid: strgrid2017 | strgrid2040
 turbine_capacity_mw      = 2.35   # rated power of one turbine of turbine_type (MW)
 placement_cf_threshold   = 0.12   # Stage 3: minimum mean CF of a turbine site
 placement_min_distance_m = 500    # Stage 3: minimum distance between two turbines (m)
+cf_cap                  = 0.30    # Stages 0 and 2: upper limit of the mean CF of a pixel (0-1)
 
 # placement_masks = ["CH3Div_pa_target_adjusted__WindStrict_Szenario3"]   # optional: only these masks
 single_mask     = false            # true = only the first mask (alphabetical) in all stages
@@ -90,7 +91,7 @@ reference_years    = [2016, 2035]  # pooled_percentile_qdm: model reference year
 n_percentiles      = 99            # pooled_percentile_qdm: percentile levels between 1 % and 99 %
 ```
 
-`turbine_capacity_mw` must equal the nominal power of `turbine_type` (2.35 MW for the E-92/2350); the run stops otherwise.
+`turbine_capacity_mw` must equal the nominal power of `turbine_type` (2.35 MW for the E-92/2350); the run stops otherwise. `cf_cap` must be above the compression threshold of 0.25 (`CF_COMPRESSION_THRESHOLD` in `climate_to_nexus/constants.py`); the run stops otherwise. The hub height of 100 m (`HUB_HEIGHT_M`) is also set there.
 
 ---
 
@@ -109,9 +110,12 @@ municipalities_shp    = "/path/to/municipality_shp.shp"
 climate_3h_11km_dir     = "data/1_inputs/climate_wind/wind_speed_3h_11km"
 wind_historical_tif_dir = "data/1_inputs/climate_wind/historical_1h_265m_tif"
 windtopo_mask           = "data/1_inputs/climate_wind/historical_1h_265m_tif/CH_OREES_mask_2016_1h_quarterPx_2016010100_2016010105_vel_resX5_wt_100.tif"
+dem_dir                 = "data/1_inputs/dem/copernicus_glo30"   # Copernicus GLO-30 tiles, downloaded by hand
 
 # --- intermediates ---
 wind_historical_nc_dir           = "data/1_inputs/climate_wind/historical_1h_265m"
+elevation_tif                    = "data/1_inputs/climate_wind/historical_1h_265m/WindTopo_elevation_100m_res5x.tif"
+cf_cap_scale_tif                 = "data/1_inputs/climate_wind/historical_1h_265m/WindTopo_cf_cap_scale_res5x.tif"
 downscaling_validation_dir       = "data/2_intermediate_files/wind/downscaling_validation"
 wind_downscaled_dir              = "data/1_inputs/climate_wind/downscaled_data/pooled-percentile-qdm"
 wind_capacity_factor_dir         = "data/1_inputs/climate_wind/capacity_factor_1h_265m/pooled-percentile-qdm"
@@ -295,6 +299,8 @@ data/
 | `CH_OREES_mask_2016_1h_quarterPx_*.tif` | input | WindTopo source GeoTIFFs, 6 hourly bands per file, ~265 m resolution; filenames encode start/end timestamps |
 | `WindTopo_windspeed_100m_res5x.nc` | 0 → 1 | Full-year historical wind speed (`wind_speed_100m`, m/s) concatenated from the TIFs; the observational reference of Stage 1 |
 | `WindTopo_windspeed_100m_res5x_mean.tif` | 0 | Temporal mean of the above; written for spatial QC only, not used downstream |
+| `WindTopo_elevation_100m_res5x.tif` | 0 → 2 | Mean elevation (m) of the 30 m DEM cells per WindTopo pixel; the hub altitude of Stage 2 is this elevation + 100 m |
+| `WindTopo_cf_cap_scale_res5x.tif` | 0 → 2 | Band 1: `cf_cap_scale` (0–1, multiplies the hourly CF in Stage 2); band 2: mean CF of the density-corrected WindTopo 2016 series before the compression |
 | `wind_simp_1h_{rcp}.nc` | 1 intermediate | Climate model target years interpolated to hourly (`wind_speed_100m`); simp = simulated projection years |
 | `wind_speed_100m_downscaled_{rcp}_{climate_year}.nc` | 1 → 2 | Bias-corrected hourly wind speed at 100 m (`wind_speed_100m`), one file per RCP × climate year |
 | `capacity_factor_{rcp}_{climate_year}.nc` | 2 → 3, 4 | Hourly capacity factors (0–1, `capacity_factor`, turbine type in the attribute `turbine_type`) for every ~265 m grid cell |
@@ -313,7 +319,7 @@ data/
 
 The strgrid inputs sit in `strgrid_dir` as `strgrid{year}/nodeCodes_strgrid{year}.xlsx` and `strgrid{year}/strgrid{year}_shp/*.shp` (the Voronoi polygons of the nodes). In `gens.csv` the end year of a generator follows the Nexus-E pathway rule: Nexus-E year 2030 ends in 2039, 2040 in 2049, 2050 in 2100.
 
-Files that a stage reuses when they exist (the WindTopo NetCDF, the capacity factor files and the mean CF TIFs) record the settings they were made with and are reused only if these match; otherwise the run stops. Set `recompute_cached_files = true` to recompute them.
+Files that a stage reuses when they exist (the WindTopo NetCDF, the capacity factor files and the mean CF TIFs) record the settings they were made with and are reused only if these match; otherwise the run stops. Set `recompute_cached_files = true` to recompute them. The `cf_cap_scale` TIF is recomputed by Stage 0 when its recorded cap, threshold, hub height or turbine type differ from the settings.
 
 ---
 
@@ -321,13 +327,15 @@ Files that a stage reuses when they exist (the WindTopo NetCDF, the capacity fac
 
 ### Stage 0 — WindTopo pre-processing (`climate_to_nexus/observations.py`)
 
-Reads the raw WindTopo GeoTIFF files (6-hourly bands, ~265 m resolution), concatenates them into a single full-year dataset, reprojects to EPSG:4326, and writes `WindTopo_windspeed_100m_res5x.nc`, the observational reference of Stage 1. A temporal mean GeoTIFF is also written for spatial QC. Must be run once before first use of Stage 1; skipped on later runs if the NetCDF exists.
+Reads the raw WindTopo GeoTIFF files (6-hourly bands, ~265 m resolution), concatenates them into a single full-year dataset, reprojects to EPSG:4326, and writes `WindTopo_windspeed_100m_res5x.nc`, the observational reference of Stage 1. A temporal mean GeoTIFF is also written for spatial QC. Must be run once before first use of Stage 1; skipped on later runs if the NetCDF exists. Stage 0 also writes the elevation raster and `cf_cap_scale` of the WindTopo pixels, which Stage 2 reads.
 
 | Step | Function | Notes |
 |------|----------|-------|
 | A | `_read_one_tif()` | reads each 6-band TIF, reprojects to EPSG:4326, assigns hourly timestamps |
 | B | `tifs_to_nc()` | concatenates all TIFs into a single NC along the time dimension |
 | C | `nc_mean_to_tif()` | computes temporal mean over all hours and saves as a QC GeoTIFF |
+| D | `write_elevation_raster()` | mean elevation (m) of the 30 m Copernicus DEM cells per WindTopo pixel from the tiles in `dem_dir`; skipped if the file exists |
+| E | `write_cf_cap_scale()` | per pixel, mean CF of the density-corrected hourly WindTopo series (row blocks, the NetCDF is never loaded whole), compressed with threshold 0.25 and cap `cf_cap`; `cf_cap_scale` = compressed / original mean CF (0 to 1). Band 2 holds the mean CF before the compression. Recomputed when the tags of the file (cap, threshold, hub height, turbine type) differ from the settings |
 
 ---
 
@@ -359,13 +367,13 @@ Optional stage that evaluates the bias correction. It computes temporal means of
 
 ### Stage 2 — Capacity factors (`climate_to_nexus/capacity_factors.py`)
 
-Reads the bias-corrected wind speed NetCDFs and applies a **turbine power curve** to produce hourly capacity factor profiles (0–1) for every grid cell at ~265 m resolution. One file per RCP and climate year goes to `wind_capacity_factor_dir/temp/`; Stages 3 and 4 read the years together.
+Reads the bias-corrected wind speed NetCDFs and applies a **turbine power curve** to produce hourly capacity factor profiles (0–1) for every grid cell at ~265 m resolution. The power curve of each pixel is corrected to the air density at its hub altitude (DEM elevation + 100 m, standard atmosphere), and the hourly CF is multiplied by the `cf_cap_scale` of the pixel. One file per RCP and climate year goes to `wind_capacity_factor_dir/temp/`; Stages 3 and 4 read the years together.
 
 | Function | Purpose |
 |----------|---------|
 | `compute_smooth_power_curve(turbine_type)` | reads the stored manufacturer curve, normalises to 0–1, smooths with turbulence intensity (σ = 0.1246, Knorr 2016) |
-| `write_capacity_factor_year(...)` | converts one downscaled file to a capacity factor file; skipped if it exists with the same turbine type |
-| `compute_wind_power(wind_speed, power_curve, ...)` | maps wind speed to CF by table lookup with Dask `map_blocks`; 0 below cut-in and above cut-out |
+| `write_capacity_factor_year(...)` | converts one downscaled file to a capacity factor file; skipped if it exists with the same settings (turbine type, cap, threshold, hub height) |
+| `compute_wind_power_at_altitude(wind_speed, altitude_m, cf_cap_scale, power_curve, ...)` | maps wind speed to CF by table lookup with Dask `map_blocks`, with the windpowerlib density-corrected curve of each 25 m altitude class; 0 below cut-in and above cut-out; multiplies by `cf_cap_scale` |
 | `read_capacity_factors(config, rcp)` | opens the climate years of one RCP together; raises if a year is missing or the files are for another turbine type |
 
 ---
@@ -424,6 +432,7 @@ Converts the node NetCDFs into the two CSV files of the Nexus-E database. `profi
 |------|--------|
 | Climate wind speed | CNRM-ALADIN63 / CNRM-CERFACS-CNRM-CM5 and HadREM3-GA7-05 / MOHC-HadGEM2-ES, variable `wind100m`, 3-hourly |
 | Historical wind observations | WIND-TOPO — [Dujardin et al. 2021](https://doi.org/10.1016/j.apenergy.2021.117303), [GitHub](https://github.com/duduclx/wind-topo) |
+| Elevation | Copernicus DEM GLO-30 (30 m), tiles from the public AWS bucket `copernicus-dem-30m`, stored in `data/1_inputs/dem/copernicus_glo30/` |
 | Turbine power curves | OpenEnergy database turbine library via windpowerlib 0.2.2, copied on 2026-10-23 |
 | Biodiversity / landscape masks | Speed2Zero project |
 | Municipality shapefile | Swiss Federal Office |

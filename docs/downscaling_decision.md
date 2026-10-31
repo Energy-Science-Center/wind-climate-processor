@@ -58,7 +58,19 @@ The pooled reference follows the target within 0.3 to 1.7 points, whereas the si
 
 Compared with WindTopo 2016 (CF 0.146 in the test region, 1,278 full-load hours), the mean CF of all variants lies between -7 % and +3 %. The pooled reference raises rcp26 by about 2 % and lowers rcp85 by about 2 % to 2.5 % compared with the single reference year. The hourly sequence of the target year is kept: the Pearson correlation of the region-mean hourly wind between the downscaled and the raw model is 0.998 to 0.999, and monthly profiles and duration curves of the three variants are almost identical, so the method changes the level by a few percent and not the shape.
 
-## 7. Open points
+## 7. Density correction and cap of the capacity factors
+
+The pipeline calculates the capacity factor from the wind speed at 100 m with a power curve for the sea-level air density, and WindTopo is tuned to the wind at 10 m and extrapolated to 100 m. Both choices raise the capacity factor of high ground. In the Jura box of the phase 2 analysis, the mean speed of WindTopo divided by the mean speed of the Swiss Wind Atlas (both at 100 m) is 0.93 below 1,100 m and 1.37 above 1,500 m, and no dependence on the distance to a crest remained at a given elevation. The missing density correction lowers the mean CF of the E-92/2350 (annual mean of the hourly CF of one pixel, WindTopo 2016, five boxes with 10,662 pixels) by a median of 4.9 % below 800 m and 20.0 % above 2,000 m, relative to the value without correction. After this correction 254 of the 3,901 pixels of the Jura box still have a mean CF above 0.30, so a cap is needed in addition.
+
+The correction leaves the wind speeds and Stage 1 unchanged and acts on the capacity factors only:
+
+- **Density correction:** Stage 2 uses the windpowerlib density correction of the power curve (`power_curve_density_correction`, reference density 1.225 kg/m3) at the standard-atmosphere density of the hub altitude, which is the DEM elevation plus the hub height of 100 m. The curve is tabulated per altitude class of 25 m. The standard atmosphere has no temperature variation, so cold days are denser than assumed.
+- **Cap:** Stage 0 computes `cf_cap_scale` once per pixel (0 to 1) from the density-corrected hourly WindTopo series of 2016. The mean CF of a pixel stays unchanged up to the threshold of 0.25 and approaches the cap `cf_cap` of 0.30 asymptotically above it; `cf_cap_scale` is the ratio of the compressed to the original mean CF. Stage 2 multiplies the hourly CF of every downscaled year by it. The hourly sequence is kept, and peaks and low hours scale by the same ratio. Because `cf_cap_scale` is fixed, the mean CF of a single climate year can exceed 0.30 slightly when that year is windier than 2016.
+- **Why WindTopo 2016:** Stage 1 maps the model speeds onto the WindTopo 2016 distribution, so the downscaled speeds carry the same excess on ridges as WindTopo.
+
+On the full grid (71,843 valid pixels of 265 m, E-92/2350, WindTopo 2016) the largest mean CF is 0.447 after the density correction and 0.299 after the cap. 560 pixels are above 0.30 before the cap, and `cf_cap_scale` is below 1 at 1,713 pixels (2.4 % of the valid pixels, minimum 0.669). Elevation of the valid pixels ranges from 193 m to 2,713 m (median 1,222 m). The low WindTopo speeds in the Alps relative to the Wind Atlas (speed ratio 0.27 to 0.62) are not investigated.
+
+## 8. Open points
 
 - The reason for rejecting coarse-cell scaling is not yet recorded here.
 - The diagnostics in `downscaling_validation_dir` still come from coarse-cell scaling and have to be recomputed with Stage 1.1 after the full run.
