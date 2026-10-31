@@ -36,7 +36,7 @@ KM_PER_DEG = 111.2
 LAT_RANGE = (46.5564 - 10 / KM_PER_DEG, 46.6326 + 10 / KM_PER_DEG)
 LON_RANGE = (6.2578 - 10 / (KM_PER_DEG * np.cos(np.radians(46.6))), 6.3378 + 10 / (KM_PER_DEG * np.cos(np.radians(46.6))))
 GROUPS = ["core", "ring 1 (<= 1 km)", "ring 2 (1-3 km)", "ring 3 (3-10 km)"]
-WT_VARIABLE = "historical_wind_speed"
+WT_VARIABLE = "wind_speed_100m"
 RATED_CF = 0.99
 HOURS = 8760
 COLORS = dict(zip(GROUPS, ("#c0392b", "#e67e22", "#2e86c1", "#52514e")))
@@ -214,7 +214,7 @@ def main():
         f"Area: test box lat {LAT_RANGE[0]:.3f} to {LAT_RANGE[1]:.3f} degN, lon {LON_RANGE[0]:.3f} to {LON_RANGE[1]:.3f} degE "
         f"(about 28 km N-S x 24 km E-W) in the western Jura; {n_px} valid WindTopo pixels of about 265 m. "
         "The box covers clusters 60, 63 and 59 of phase 1 with a margin of 10 km. "
-        f"Data: hourly 100 m wind speed 2016 (m/s, variable historical_wind_speed), {HOURS} hours (Feb 29 dropped). Mean CF = annual mean of the hourly CF of one pixel "
+        f"Data: hourly 100 m wind speed 2016 (m/s, variable wind_speed_100m), {HOURS} hours (Feb 29 dropped). Mean CF = annual mean of the hourly CF of one pixel "
         f"({TURBINE}, smoothed curve); full-load hours = sum of the hourly CF over {HOURS} h. "
         f"Hours at rated = hours with CF >= {RATED_CF}.",
         "",
