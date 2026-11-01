@@ -1,0 +1,2 @@
+rcp,year,pixels,max mean CF before (-),max mean CF after (-),pixels above 0.3,mean CF before (-),mean CF after (-),full-load h before,full-load h after,change of mean CF (%),median pixel change (%),rank corr. median,rank corr. min,rank corr. n
+rcp26,2030,71843,0.47964744470035814,0.2986662571337038,0,0.08140172827631609,0.0735182268710423,713.0791397005289,644.0196673903306,-9.684685537036074,-9.193491280337396,0.9982126691485169,0.9577011764328832,400
