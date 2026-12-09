@@ -1,14 +1,10 @@
 data/1_inputs/climate_wind/
 .venv/
 *.out
-data/1_inputs/swissBOUNDARIES3D_1_3_TLM_LANDESGEBIET/
-data/3_final_files/wind/wind_node_dict_incr_climate/node_dicts/
-data/3_final_files/wind/wind_node_dict_incr_climate/nexuse_files/
-test2.py
-data/4_plots/coarse_wind_speed/
-*.pkl
 
 climate_to_nexus.gqz
 data/
 modules/old/
 logs/
+data/*
+docs/jspaete/*
