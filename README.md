@@ -1,5 +1,3 @@
-# s2z_climate_to_nexus
-
 Converts climate model wind speeds into climate-impacted wind generators and hourly profiles for Nexus-E (`gens.csv` and `profiles.csv`, one pair per placement mask and RCP).
 The 3-hourly model wind is interpolated to hourly and downscaled from ~11 km to ~265 m with historical WindTopo wind; turbines are then placed inside the placement masks (exclusion criteria) once on the mean of both RCPs, so both scenarios share the same turbine locations.
 Everything runs from **one entry point**, `run_pipeline.py`, with one playlist TOML: six stages plus an optional validation stage. A full production run (2 RCPs, 3 climate years per RCP, 4 masks) takes roughly 12 hours; Stages 1 and 4 need over 75 GB of RAM at peak, so run it on a server.
